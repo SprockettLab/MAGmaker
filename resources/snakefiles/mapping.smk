@@ -74,6 +74,14 @@ rule index_contigs_minimap2:
         "../env/mapping.yaml"
     threads:
         config['threads']['minimap2_index']
+    # The 8 GB profile default killed minimap2 -d on every long-read and
+    # hybrid assembly of WF18_FullTest_2026 (1.2-2.2 Gbp drafts, 2026-11-25):
+    # 10 of 110 rows never got an index. Escalates on retry like the mapping.
+    retries:
+        config['retries'].get('index_contigs_minimap2', 2)
+    resources:
+        mem_mb=mem_escalate('index_contigs_minimap2', base_default=32000),
+        runtime=runtime_escalate('index_contigs_minimap2', base_default=240)
     shell:
         """
         minimap2 -d {output.index} {input.contigs} -t {threads} 2> {log}
