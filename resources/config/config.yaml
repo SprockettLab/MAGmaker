@@ -785,6 +785,10 @@ mem_mb:
   # Values chosen from measured peak RSS on a 341-sample gut cohort, not
   # from guesswork -- three rules that looked at risk structurally measured
   # under 10% of the default and are deliberately left alone.
+  # minimap2 -d of each binning row's contigs. Not measured: the 8 GB profile
+  # default killed it on 1.2-2.2 Gbp long-read and hybrid assemblies (WF18,
+  # 2026-11-25). Doubles on retry up to 4x.
+  index_contigs_minimap2: 32000
   map_reads_minimap2: 12000     # measured 7972 MB against the 8000 default
   # Binette holds every candidate bin's contigs and CheckM2 feature vectors
   # in memory at once, and the set operations multiply the candidate count
