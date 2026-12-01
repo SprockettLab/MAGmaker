@@ -799,7 +799,12 @@ mem_mb:
   # SemiBin2 holds contig features and a PyTorch model in memory.
   run_semibin2: 32000
   run_semibin2_max: 96000
-  metaphlan: 32000              # measured 29688 MB against 32000
+  # MetaPhlAn: peaked at 29,688 MB against 32,000 on a 341-sample gut cohort;
+  # on WF18 (2026-12-01) the first 32 GB attempt was OOM-killed on 13 of 13
+  # Zhao 2024 and 48 of 90 Jasinska 2013 vervet samples (32.3 GB MaxRSS on
+  # SAMN39282254), and every one completed on the retry. Starting at 64 GB
+  # removes the lost first attempt (up to ~35 min each).
+  metaphlan: 64000
   sort_index_bam: 12000         # measured 6831 MB against the 8000 default
 
 
