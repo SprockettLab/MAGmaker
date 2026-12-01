@@ -51,6 +51,8 @@ rule run_vibrant:
         fasta=lambda w: predictor_fasta('vibrant', w.assembler, w.contig_sample),
         db=config['params'].get('vibrant', {}).get('db_dir', ''),
         files=config['params'].get('vibrant', {}).get('files_dir', ''),
+        patch=os.path.normpath(os.path.join(workflow.current_basedir, "..", "scripts", "patch_vibrant.py")),
+        patched="output/virus/vibrant/{assembler}/{contig_sample}/.vibrant_patched",
     threads: config['threads'].get('vibrant', 16)
     retries: config['retries'].get('run_vibrant', 2)
     resources:
@@ -66,20 +68,28 @@ rule run_vibrant:
         # -d is the databases folder (.HMM files) and -m the files folder
         # (.tsv and model files). Both are passed because the databases live
         # outside VIBRANT's package directory.
+        #
+        # VIBRANT runs from a patched copy (resources/scripts/patch_vibrant.py):
+        # VIBRANT_run.py starts its final five `rm VIBRANT_<table>*<base>*`
+        # cleanups in the background and then writes the merged tables those
+        # patterns also match, so a slow folder listing on network storage
+        # deletes VIBRANT_AMG_individuals_<base>.tsv and the run dies at line
+        # 650 (FileNotFoundError). The copy waits for each rm. Nothing else
+        # changes, and the installed environment is not modified. The patch
+        # refuses any VIBRANT version whose five lines differ.
         """
         rm -rf {params.outdir}
         mkdir -p {params.outdir}
-        VIBRANT_run.py -i {input.contigs} -t {threads} \
+        python3 {params.patch} "$(command -v VIBRANT_run.py)" {params.patched} > {log} 2>&1
+        {params.patched}/VIBRANT_run.py -i {input.contigs} -t {threads} \
             -d {params.db} -m {params.files} -folder {params.outdir} \
-            > {log} 2>&1
+            >> {log} 2>&1
         # VIBRANT exits 0 even when it fails: its whole run sits in a
         # try/except that logs the traceback to its own log and carries on.
-        # It also deletes VIBRANT_AMG*<base>* in the background without
-        # waiting, then writes VIBRANT_AMG_individuals_<base>.tsv, so a late
-        # rm sometimes removes the new file and the run dies at that open()
-        # (FileNotFoundError, VIBRANT_run.py line 651), after the phages are
-        # called but before its folders are tidied. WF18 hit this on 11 of
-        # 115 assemblies. Its own log is therefore the only evidence of
+        # Unpatched, it also deleted VIBRANT_AMG*<base>* in the background
+        # and then died at line 650 (11 of 115 WF18 assemblies, and one
+        # assembly on all three attempts); the patched copy above prevents
+        # that. Its own log is therefore the only evidence of
         # success: a finished run logs "putative phages were identified", a
         # genuine nothing-found run logs "No phages found". Anything else
         # fails the job, so the retry (which starts from an empty folder)
@@ -116,6 +126,7 @@ rule run_vibrant:
         fi
         {{
           echo "tool\tVIBRANT"
+          echo "patch\tcleanup rm of VIBRANT_{{annotations,results,normalized,AMG,genbank_table}}* waited for (resources/scripts/patch_vibrant.py)"
           echo "version\t$(VIBRANT_run.py --version 2>&1 | tail -n 1)"
           echo "env\t${{CONDA_PREFIX:-unknown}}"
           echo "databases\t{params.db}"
@@ -125,6 +136,7 @@ rule run_vibrant:
           echo "input_contigs\t$(grep -c '^>' {input.contigs} || true)"
           echo "sequences_called\t$(grep -c '^>' {params.fasta} || true)"
         }} > {params.outdir}/params.txt
+        rm -rf {params.patched}
         """
 
 
