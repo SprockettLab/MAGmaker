@@ -126,7 +126,7 @@ First-attempt memory overrides it sets (`set-resources`):
 |---|---|
 | `host_filter` | 16 GB |
 | `metaspades` | 256 GB |
-| `metaphlan` | 32 GB |
+| `metaphlan` | 64 GB (config `mem_mb.metaphlan`; grows with each retry) |
 | `taxonomy_kraken` | 220 GB |
 | `make_concoct_coverage_table`, `make_metabat2_coverage_table` | 64 GB (many-BAM references) |
 | `run_DAS_Tool`, `run_gunc`, `run_genomad` | 32 GB (DIAMOND / marker search) |

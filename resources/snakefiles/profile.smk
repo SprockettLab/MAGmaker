@@ -155,10 +155,11 @@ rule metaphlan:
         config['retries'].get('metaphlan', 2)
     resources:
         # Peaked at 29.7 GB against a 32 GB allocation on a 341-sample
-        # gut cohort -- 93%, i.e. the next OOM waiting to happen. The
-        # footprint is driven by the bowtie2 index and read volume,
-        # both of which vary by sample.
-        mem_mb=mem_escalate('metaphlan', base_default=32000),
+        # gut cohort, and the first 32 GB attempt was OOM-killed on 61 of
+        # 103 samples of two vervet studies (WF18, 2026-12-01), all of
+        # which completed on retry. The footprint is driven by the bowtie2
+        # index and read volume, both of which vary by sample.
+        mem_mb=mem_escalate('metaphlan', base_default=64000),
         runtime=runtime_escalate('metaphlan', base_default=480)
     conda:
         "../env/profile.yaml"
