@@ -129,4 +129,11 @@ latency-wait: 300      # isilon can lag well past 60s when a full run's outputs
                        # on make_mag_summary and consolidate_DAS_Tool_bins
 rerun-incomplete: true
 keep-going: true
+# Default retries for every rule without its own `retries:` directive; a
+# rule's directive takes precedence. 37 of the 91 rules that run a command
+# had none, so one transient SLURM failure was final. WF18_Zhao_2024_metaSPAdes
+# (2026-12-01): both remaining quast jobs failed in the same second with
+# `srun: error: Unable to confirm allocation ... Expired or invalid job`,
+# before QUAST started, and the run stopped at 163 of 167 steps.
+retries: 2
 printshellcmds: true
