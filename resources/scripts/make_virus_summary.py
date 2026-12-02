@@ -59,7 +59,7 @@ terminal repeats, at least ~20 bp). MEGAHIT leaves about one k-mer of overlap
 on a contig that closes a loop, so its circles show up that way. Flye and
 myloasm decide circularity in their assembly graph and trim the overlap, so
 their circular contigs carry no terminal repeat and read as linear to both
-tools: in WF18_FullTest_2026, 6 of 468 flye virus calls on contigs flye marked
+tools: in WF18_Sprockett_2026, 6 of 468 flye virus calls on contigs flye marked
 circular had Topology DTR, and 2 were CheckV Complete. Assembler_Circular is
 the assembler's own call (yes, no, or myloasm's "possibly") from
 <sample>.contig_info.tsv, for the call's Source_Contig; it is blank for

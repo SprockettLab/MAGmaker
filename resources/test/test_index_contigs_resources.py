@@ -2,7 +2,7 @@
 """index_contigs_minimap2 reserves its own memory and retries.
 
 With no resources it ran at the 8 GB profile default and minimap2 -d was
-killed on every long-read and hybrid assembly of WF18_FullTest_2026
+killed on every long-read and hybrid assembly of WF18_Sprockett_2026
 (1.2-2.2 Gbp, 2026-11-25). Dry-runs Snakefile-bin with one binning row and
 checks the planned index job asks for mem_mb.index_contigs_minimap2 (32000).
 

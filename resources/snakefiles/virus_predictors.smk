@@ -32,7 +32,7 @@ def cenotetaker3_mem_mb(wildcards, input, attempt):
     config mem_mb.run_cenotetaker3 and _per_mb MB per MiB, times the attempt
     number, capped at _max. A flat 32 GB fitted every MEGAHIT assembly (<= 709
     Mbp) but OOM-killed all six 1.2-2.2 GiB long-read assemblies in
-    WF18_FullTest_2026; see config.yaml for the measurements."""
+    WF18_Sprockett_2026; see config.yaml for the measurements."""
     mem = config["mem_mb"]
     contigs_mib = os.path.getsize(input.contigs) / 1048576
     base = max(mem.get("run_cenotetaker3", 32000),

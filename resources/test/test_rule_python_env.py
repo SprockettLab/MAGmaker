@@ -4,7 +4,7 @@
 On demon another environment's bin can reach a job ahead of the rule's own
 env, so a bare `python` in a rule shell runs the wrong interpreter. It fails
 only when the script imports a package that other interpreter lacks: on
-WF18_FullTest_2026 (2026-11-24) all 14 polish_long_read_assembly jobs ran
+WF18_Sprockett_2026 (2026-11-24) all 14 polish_long_read_assembly jobs ran
 Polypolish and pypolca to completion, then died in polish_changes.py on
 `import edlib`, which the rule's polish.yaml env has (python-edlib 1.3.9 on
 python 3.13.18). Same failure as run_isescan (PR #53).
