@@ -272,7 +272,7 @@ if _single_end_lr:
 def polish_mem_mb(wildcards, input, attempt):
     """Snakemake resource callable for polish_long_read_assembly's mem_mb.
 
-    Peak memory scales with the draft assembly. WF18_FullTest_2026
+    Peak memory scales with the draft assembly. WF18_Sprockett_2026
     (2026-11-13) benchmarks, max_rss per draft length, all 5 polishes that
     completed: flye v1928 98,010 MB / 1,225.8 Mbp, flye v2522 114,654 /
     1,426.8, myloasm v1928 120,893 / 1,527.7 (79-80 MB per Mbp for all
