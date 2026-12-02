@@ -139,6 +139,8 @@ request on each retry (see [Running the pipeline](running.md#running-on-an-hpc-c
 Several rules that use DIAMOND also carry `retries:` in `config.yaml` because
 their parallel plumbing fails transiently under high cluster concurrency; a
 fresh attempt lands in a lower-contention window and clears it.
+The profile also sets `retries: 2` for every rule without its own `retries:` directive.
+Before 2026-12-01, 37 of the 91 rules that run a command had none, and a single transient SLURM failure (`srun: error: Unable to confirm allocation`) stopped a run at its last QUAST jobs.
 
 To further override resources for a single rule:
 
