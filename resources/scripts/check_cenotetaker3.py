@@ -9,10 +9,11 @@ out: one line on stdout, "finished" or "no viruses: <Cenote-Taker3's last
 Why: cenote_main.sh (Cenote-Taker3 3.4.4) leaves with a bare `exit`, status
 0, at every early stop, and the cenotetaker3 wrapper does not check it. Its
 exit status therefore cannot tell a failed run from an assembly with no
-viruses. On WF18 (2026-11-25 on) an environment missing the Python module
-pyrodigal failed at gene calling on every assembly (ModuleNotFoundError in
-pyrodigal_gv_runner.py), exited 0, and 316 of 316 assemblies in five runs
-were recorded as having no viruses.
+viruses. On WF18 (2026-11-25 on) Cenote-Taker3's bare `python` resolved to
+another environment's interpreter, which has no pyrodigal (the Cenote-Taker3
+env itself has pyrodigal 3.7.1); gene calling failed on every assembly
+(ModuleNotFoundError in pyrodigal_gv_runner.py), the run exited 0, and 316 of
+316 assemblies in five runs were recorded as having no viruses.
 
 Failure: a Python traceback, a missing module or command, a killed process,
 gene calling that produced nothing ("couldn't find prodigal AA seqs"), or
