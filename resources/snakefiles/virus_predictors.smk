@@ -78,6 +78,7 @@ rule run_vibrant:
         # changes, and the installed environment is not modified. The patch
         # refuses any VIBRANT version whose five lines differ.
         """
+        export PATH="$CONDA_PREFIX/bin:$PATH"
         rm -rf {params.outdir}
         mkdir -p {params.outdir}
         python3 {params.patch} "$(command -v VIBRANT_run.py)" {params.patched} > {log} 2>&1
@@ -151,6 +152,7 @@ rule run_cenotetaker3:
         fasta=lambda w: predictor_fasta('cenotetaker3', w.assembler, w.contig_sample),
         db=config['params'].get('cenotetaker3', {}).get('db_dir', ''),
         prune=config['params'].get('cenotetaker3', {}).get('prune', 'T'),
+        check=os.path.normpath(os.path.join(workflow.current_basedir, "..", "scripts", "check_cenotetaker3.py")),
     threads: config['threads'].get('cenotetaker3', 16)
     retries: config['retries'].get('run_cenotetaker3', 2)
     resources:
@@ -170,16 +172,25 @@ rule run_cenotetaker3:
         # -p T prunes host flanks from non-circular contigs, which upstream
         # advises for material that is not virus-enriched.
         """
+        export PATH="$CONDA_PREFIX/bin:$PATH"
         rm -rf {params.outdir}
         mkdir -p {params.outdir}
         export CENOTE_DBS={params.db}
         cenotetaker3 -c "$(realpath {input.contigs})" -r ct3 -p {params.prune} \
             -t {threads} -wd {params.outdir} --cenote-dbs {params.db} \
             > {log} 2>&1
+        # Cenote-Taker3 exits 0 at every early stop, failed or not, so its
+        # log decides (resources/scripts/check_cenotetaker3.py). A failure
+        # (e.g. a missing module at gene calling) fails the job instead of
+        # being recorded as "no viruses".
+        CT3_END=$(python3 {params.check} {log}) || {{
+            echo "check_cenotetaker3: run failed; see the messages above" >> {log}
+            exit 1
+        }}
         if [ ! -e {params.fasta} ]; then
             mkdir -p "$(dirname {params.fasta})"
             : > {params.fasta}
-            echo "Cenote-Taker3 wrote no viral FASTA; recorded as no output" \
+            echo "Cenote-Taker3 wrote no viral FASTA ($CT3_END); recorded as no output" \
                 > {params.outdir}/NO_VIRAL_FASTA
         fi
         {{
@@ -189,6 +200,7 @@ rule run_cenotetaker3:
           echo "databases\t{params.db}"
           echo "prune\t{params.prune}"
           echo "run_title\tct3"
+          echo "run_end\t$CT3_END"
           echo "threads\t{threads}"
           echo "input\t{input.contigs}"
           echo "input_contigs\t$(grep -c '^>' {input.contigs} || true)"

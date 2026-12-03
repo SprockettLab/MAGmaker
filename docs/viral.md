@@ -136,8 +136,17 @@ run in an environment that already exists.
   and the tool breaks. Pin `scikit-learn=1.2.2` and check the model unpickles
   at install time: on real data vRhyme never reaches the model load when it
   has no candidate pairs, so it exits 0 reporting success with 0 bins.
-- **Cenote-Taker3** is less fragile, but is kept in the same place for
-  consistency with the other three.
+- **Cenote-Taker3** installs more easily, but it exits 0 at every early stop,
+  failed or not (`cenote_main.sh` uses a bare `exit`), so a broken env looks
+  like an assembly with no viruses. On WF18 an env missing the Python module
+  `pyrodigal` failed at gene calling on 316 of 316 assemblies across five
+  runs, each recorded as no output. `run_cenotetaker3` now reads its log with
+  `resources/scripts/check_cenotetaker3.py`: a traceback, missing module or
+  command, killed process, missing input, or gene calling that produced no
+  proteins fails the job. A run that ends normally, or stops after the
+  hallmark search because nothing passed, is accepted, and its last message
+  goes into `params.txt` (`run_end`) and `NO_VIRAL_FASTA`. Tests:
+  `python3 resources/test/test_check_cenotetaker3.py`.
 
 On the demon cluster these are already built. Elsewhere, build them the same
 way — one conda prefix per tool, exact pins, `conda list --explicit` saved
