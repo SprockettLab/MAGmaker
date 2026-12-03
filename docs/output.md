@@ -20,6 +20,9 @@ output/
 │   ├── flye/, myloasm/                     long-read assemblies (Platform ont samples): {sample}.draft.fasta,
 │   │                                       .polished.fasta, .contigs.fasta (lambda removed), .contig_info.tsv,
 │   │                                       .polish_changes.tsv, .control_strand.tsv
+│   ├── {assembler}/quast/{sample}/         QUAST report, for every assembly (short-read, long-read, hybrid)
+│   ├── assembly_stats.tsv                  one row per assembly: sample, assembler, quast_status
+│   │                                       ("ok", or why QUAST has no report), then QUAST's statistics
 │   └── multiqc_assemble/multiqc.html       assembly QC report (QUAST stats)
 │
 ├── prototype_selection/

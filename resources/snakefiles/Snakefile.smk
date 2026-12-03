@@ -75,6 +75,7 @@ rule all:
         "output/qc/multiqc/multiqc.html",
         "output/qc/host_filter/host_genome_counts.tsv",
         "output/assemble/multiqc_assemble/multiqc.html",
+        "output/assemble/assembly_stats.tsv",
         "output/prototype_selection/sourmash_plot",
         "output/prototype_selection/prototype_selection/selected_prototypes.yaml",
         *metaphlan_targets,
