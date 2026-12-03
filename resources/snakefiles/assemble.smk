@@ -208,6 +208,26 @@ def assembly_reports(template):
             for sample in samples_for_assembler(assembler)]
 
 
+def all_assembly_reports(template):
+    """in : a path template with {assembler} and {sample}
+       out: one path per assembly the run builds: short-read assemblers as in
+            assembly_reports, plus flye/myloasm for long_read_assembly_samples
+            and hybrid assemblers for long_read_samples (the same sets the
+            long-read targets in the Snakefile expand over)
+
+    QUAST and assembly_stats.tsv covered short-read assemblies only, so the
+    long-read and hybrid assemblies had no contig count, length or N50
+    anywhere in the run's output."""
+    out = assembly_reports(template)
+    out += [template.format(assembler=a, sample=s)
+            for a in (config.get('long_read_assemblers') or [])
+            for s in long_read_assembly_samples]
+    out += [template.format(assembler=a, sample=s)
+            for a in (config.get('hybrid_assemblers') or [])
+            for s in long_read_samples]
+    return out
+
+
 rule quast:
     """
     Does an evaluation of assembly quality with Quast
@@ -260,7 +280,7 @@ rule quast:
 
 rule multiqc_assemble:
     input:
-        lambda wildcards: assembly_reports(
+        lambda wildcards: all_assembly_reports(
             "output/assemble/{assembler}/quast/{sample}/report.txt")
     output:
         "output/assemble/multiqc_assemble/multiqc.html"
@@ -307,10 +327,18 @@ rule metaquast:
 
 rule merge_assembly_stats:
     """
-    Merges per-sample QUAST report.tsv files into a single project-wide assembly stats table.
+    Merges per-sample QUAST report.tsv files into a single project-wide
+    assembly stats table: one row per assembly the run builds (short-read,
+    long-read and hybrid). quast_status is "ok" when QUAST wrote report.tsv;
+    otherwise the row is kept, its statistics are empty, and quast_status
+    carries report.txt's first line (QUAST failed, or wrote no report), so
+    a failed sample is a visible row rather than a missing one.
+
+    Requested by rule all since 2026-12-02; before that nothing asked for
+    it and no run wrote it.
     """
     input:
-        lambda wildcards: assembly_reports(
+        lambda wildcards: all_assembly_reports(
             "output/assemble/{assembler}/quast/{sample}/report.txt")
     output:
         "output/assemble/assembly_stats.tsv"
@@ -319,25 +347,34 @@ rule merge_assembly_stats:
     run:
         import os
         import pandas as pd
-        frames = []
+        rows = []
         for report_txt in input:
             parts = report_txt.split('/')
             assembler = parts[2]
             sample = parts[4]
             report_tsv = report_txt.replace('report.txt', 'report.tsv')
-            if not os.path.exists(report_tsv):
-                continue
-            df = pd.read_csv(report_tsv, sep='\t', index_col=0, header=0)
-            row = df.iloc[:, 0].to_dict()
+            if os.path.exists(report_tsv):
+                # dtype=str keeps QUAST's values as written: with a failed
+                # row in the table, numeric columns would otherwise become
+                # floats and print counts as "3.0".
+                df = pd.read_csv(report_tsv, sep='\t', index_col=0, header=0, dtype=str)
+                row = df.iloc[:, 0].to_dict()
+                row['quast_status'] = 'ok'
+            else:
+                with open(report_txt) as fh:
+                    first = fh.readline().strip()
+                row = {'quast_status': first or 'no report.tsv and an empty report.txt'}
             row['sample'] = sample
             row['assembler'] = assembler
-            frames.append(row)
-        if frames:
-            merged = pd.DataFrame(frames)
-            cols = ['sample', 'assembler'] + [c for c in merged.columns if c not in ('sample', 'assembler')]
-            merged[cols].to_csv(output[0], sep='\t', index=False)
-        else:
-            open(output[0], 'w').close()
+            rows.append(row)
+        lead = ['sample', 'assembler', 'quast_status']
+        merged = pd.DataFrame(rows, columns=None if rows else lead)
+        cols = lead + [c for c in merged.columns if c not in lead]
+        merged[cols].to_csv(output[0], sep='\t', index=False)
+        n_bad = int((merged.quast_status != 'ok').sum())
+        with open(log[0], 'w') as fh:
+            fh.write(f"{len(merged)} assemblies; QUAST report.tsv for "
+                     f"{len(merged) - n_bad}; without: {n_bad}\n")
 
 
 rule multiqc_metaquast:
