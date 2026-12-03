@@ -138,9 +138,12 @@ run in an environment that already exists.
   has no candidate pairs, so it exits 0 reporting success with 0 bins.
 - **Cenote-Taker3** installs more easily, but it exits 0 at every early stop,
   failed or not (`cenote_main.sh` uses a bare `exit`), so a broken env looks
-  like an assembly with no viruses. On WF18 an env missing the Python module
-  `pyrodigal` failed at gene calling on 316 of 316 assemblies across five
-  runs, each recorded as no output. `run_cenotetaker3` now reads its log with
+  like an assembly with no viruses. On WF18 its bare `python` resolved to
+  another environment's interpreter, one without `pyrodigal` (the
+  Cenote-Taker3 env has it), and gene calling failed on 316 of 316 assemblies
+  across five runs, each recorded as no output. The rule now puts its own env
+  first on PATH (as every rule that runs Python must; see
+  `resources/test/test_rule_python_env.py`), and reads its log with
   `resources/scripts/check_cenotetaker3.py`: a traceback, missing module or
   command, killed process, missing input, or gene calling that produced no
   proteins fails the job. A run that ends normally, or stops after the
