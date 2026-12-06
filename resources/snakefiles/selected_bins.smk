@@ -242,6 +242,10 @@ rule consolidate_DAS_Tool_bins:
         fasta_dir = join(dirname(input[0]), sample + '_DASTool_bins')
         output_dir = dirname(output.done)
         os.makedirs(output_dir, exist_ok=True)
+        # Bins from an earlier DAS_Tool run of this row are removed first; see
+        # consolidate_binette_bins for why a leftover bin is a wrong MAG.
+        for old in glob(join(output_dir, '*.fa')):
+            os.remove(old)
         for file in glob(join(fasta_dir, '*.fa')):
             copyfile(file, join(output_dir, basename(file)))
 
@@ -446,12 +450,31 @@ rule consolidate_binette_bins:
         fasta_dir = join(dirname(input.report), 'final_bins')
         output_dir = dirname(output.done)
         os.makedirs(output_dir, exist_ok=True)
+        # Bins left here by an earlier Binette run of this row are removed
+        # before copying. Binette numbers its bins afresh on every run, so a
+        # rerun that selects fewer bins leaves the old higher-numbered FASTAs
+        # behind; they then enter mag_summary.tsv as MAGs and share contigs
+        # with the new bins (WF18_Sprockett_2026, 2026-12-04: rows
+        # v2970__flye and v2980__myloasm held 87 and 41 FASTAs against 83 and
+        # 40 bins in Binette's report; 105 contigs sat in two MAGs).
+        removed = 0
+        for old in glob(join(output_dir, '*.fa')):
+            os.remove(old)
+            removed += 1
         copied = 0
         for file in glob(join(fasta_dir, '*.fa')):
             copyfile(file, join(output_dir, basename(file)))
             copied += 1
+        with open(input.report) as fh:
+            reported = sum(1 for line in fh if line.strip()) - 1
         with open(log[0], 'w') as fh:
-            fh.write("%d bins copied from %s\n" % (copied, fasta_dir))
+            fh.write("%d old bin FASTAs removed; %d bins copied from %s; "
+                     "%d bins in Binette's report\n" % (removed, copied, fasta_dir, reported))
+        # The report is Binette's own list of selected bins, so the copied
+        # FASTAs must match it exactly.
+        if copied != reported:
+            raise ValueError("%s: %d bin FASTAs copied but Binette's report lists %d bins"
+                             % (sample, copied, reported))
 
 
 rule consolidate_binette_bins_all:
