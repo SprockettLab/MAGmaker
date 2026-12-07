@@ -250,7 +250,7 @@ Five, not one boolean, because the provenance is what prophage work needs.
 | `Provirus_Predictor` | the predicted name carried provirus coordinates |
 | `Provirus_Predictor_Coords` | that start and end, in the ORIGINAL contig — what locates the integration site and its flanking host sequence |
 | `provirus` | CheckV's own call (kept under its old name) |
-| `Provirus_CheckV_Coords` | CheckV's trimmed region — what was actually scored |
+| `Provirus_CheckV_Coords` | CheckV's viral region(s), start-end within the sequence CheckV was given (from `contamination.tsv`; `;`-joined if several) — what was actually scored |
 | `Provirus_Any` | the OR of the two, for filtering |
 
 CheckV reports `No` for a sequence geNomad already excised, because no host DNA

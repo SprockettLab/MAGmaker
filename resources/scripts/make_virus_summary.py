@@ -45,7 +45,8 @@ induction and prophage-host work needs: Provirus_Predictor (the predicted
 name carried provirus coordinates), Provirus_Predictor_Coords (start and end
 in the ORIGINAL contig, which locates the integration site), provirus
 (CheckV's own call, kept under its old name), Provirus_CheckV_Coords
-(CheckV's trimmed region, which is what was actually scored) and
+(CheckV's viral region from contamination.tsv, start-end in the sequence
+CheckV was given, ';'-joined if several; what was actually scored) and
 Provirus_Any. CheckV reports No for a sequence geNomad already excised,
 because no host DNA is left to detect, so Predictor=Yes with CheckV=No is the
 EXPECTED combination for an excised provirus, not a disagreement. Collapsing
@@ -219,13 +220,43 @@ def assembler_circular(sample, assembler):
             for entry in load_tsv(path)}
 
 
+def checkv_viral_regions(directory):
+    """contig_id -> CheckV's viral region(s) of a provirus, as start-end in
+    the sequence CheckV was given, ';'-joined when there are several.
+
+    The coordinates are in contamination.tsv, not quality_summary.tsv:
+    region_types lists each region (viral or host) in order and
+    region_coords_bp gives their start-end, comma-separated in the same
+    order. quality_summary.tsv has no coordinate columns at all, so reading
+    them from there left this column blank on every row (WF18_Sprockett_2026,
+    2026-12-04: 27,476 of 27,476 CheckV proviruses)."""
+    regions = {}
+    for entry in load_tsv(os.path.join(directory, 'contamination.tsv')):
+        if (entry.get('provirus') or '').strip().lower() != 'yes':
+            continue
+        types = (entry.get('region_types') or '').strip().split(',')
+        coords = (entry.get('region_coords_bp') or '').strip().split(',')
+        if len(types) != len(coords):
+            continue
+        viral = [c.strip() for t, c in zip(types, coords) if t.strip() == 'viral']
+        if viral:
+            regions[(entry.get('contig_id') or '').strip()] = ';'.join(viral)
+    return regions
+
+
 def load_checkv(directory):
-    """contig_id -> CheckV fields, with its provirus coordinates."""
+    """contig_id -> CheckV fields, with its provirus coordinates.
+
+    Keyed by contig_id AS CheckV wrote it, __dup<N> included. Stripping the
+    suffix here made every repeat of one ID share a key, so the last repeat's
+    grade overwrote the others and every call from that contig got it
+    (WF18_Sprockett_2026: VIBRANT regions on one MEGAHIT contig reported
+    with each other's grade and provirus call). Callers look a call up by
+    the ID CheckV was given; see checkv_ids()."""
     graded = {}
+    regions = checkv_viral_regions(directory)
     for entry in load_tsv(os.path.join(directory, 'quality_summary.tsv')):
-        key = strip_dup((entry.get('contig_id') or '').strip())
-        start = (entry.get('proviral_start') or '').strip()
-        end = (entry.get('proviral_end') or '').strip()
+        key = (entry.get('contig_id') or '').strip()
         graded[key] = {
             'checkv_quality': entry.get('checkv_quality', ''),
             'miuvig_quality': entry.get('miuvig_quality', ''),
@@ -233,10 +264,21 @@ def load_checkv(directory):
             'checkv_contamination': entry.get('contamination', ''),
             'provirus': entry.get('provirus', ''),
             'warnings': entry.get('warnings', ''),
-            'Provirus_CheckV_Coords': ('{0}-{1}'.format(start, end)
-                                       if start and end else ''),
+            'Provirus_CheckV_Coords': regions.get(key, ''),
         }
     return graded
+
+
+def checkv_ids(headers):
+    """header -> the ID CheckV saw for it, given the predictor FASTA's headers
+    in file order. Mirrors unique_fasta_ids.py exactly: the first token, and
+    from its second appearance on, <token>__dup<N> with N counting from 2."""
+    seen, ids = {}, {}
+    for header in headers:
+        token = header.split()[0] if header.split() else 'unnamed'
+        seen[token] = seen.get(token, 0) + 1
+        ids[header] = token if seen[token] == 1 else '{0}__dup{1}'.format(token, seen[token])
+    return ids
 
 
 def checkv_directory(predictor, assembler, row):
@@ -398,6 +440,7 @@ def other_rows(predictor, sample, assembler, row, stem, contigs):
     if predictor == 'cenotetaker3':
         ct3_names, ct3_path = ct3_input_names(assembler, row)
 
+    ids = checkv_ids(lengths)
     mapped, unmapped, missing = 0, 0, set()
     for header, length in lengths.items():
         if predictor == 'cenotetaker3':
@@ -415,8 +458,7 @@ def other_rows(predictor, sample, assembler, row, stem, contigs):
                 missing.add(source)
         else:
             unmapped += 1
-        key = strip_dup(header.split()[0]) if header.split() else ''
-        checkv = graded.get(key, graded.get(header, CHECKV_BLANK))
+        checkv = graded.get(ids[header], graded.get(header, CHECKV_BLANK))
         record = {
             'Sample_ID': sample, 'Assembler': assembler, 'Binning_Row': row,
             'Predictor': predictor, 'Element_Type': 'virus',
