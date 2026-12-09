@@ -5,7 +5,9 @@
    rewrite cannot quietly change what the arm is:
    - it passes --nanopore;
    - its long-read input is the HOST-FILTERED ONT FASTQ, not raw reads;
-   - it writes to its own assembler directory, not metaspades';
+   - it writes a draft to its own assembler directory, not metaspades';
+   - polishing and lambda removal (long_reads.smk) accept it, so the
+     binned contigs.fasta is the polished, lambda-screened assembly;
    - it keeps its own temp directory, so a hybrid and a short-read-only
      assembly of the same sample cannot collide;
    - rule metaspades itself is untouched by --nanopore.
@@ -33,6 +35,7 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 ASSEMBLE = os.path.join(REPO_ROOT, 'resources', 'snakefiles', 'assemble.smk')
+LONG_READS = os.path.join(REPO_ROOT, 'resources', 'snakefiles', 'long_reads.smk')
 SNAKEFILE = os.path.join(REPO_ROOT, 'resources', 'snakefiles', 'Snakefile.smk')
 CONFIG = os.path.join(REPO_ROOT, 'resources', 'config', 'config.yaml')
 
@@ -71,8 +74,13 @@ def main():
               'output/qc/host_filter_ont/nonhost/{sample}.ont.fastq.gz' in body,
               'raw long reads would reintroduce host sequence the ONT host '
               'filter exists to remove')
-        check('writes to its own assembler directory',
-              'output/assemble/metaspades_hybrid/{sample}.contigs.fasta' in body)
+        check('writes a draft to its own assembler directory',
+              'output/assemble/metaspades_hybrid/{sample}.draft.fasta' in body)
+        check('does not write contigs.fasta itself',
+              '.contigs.fasta' not in
+              body.split('output:')[1].split('params:')[0],
+              'binning reads contigs.fasta; it must come from polishing and '
+              'lambda removal, not straight from metaSPAdes')
         check('uses both short-read mates',
               '--pe1-1' in body and '--pe1-2' in body)
         check('its temp dir cannot collide with rule metaspades',
@@ -93,6 +101,21 @@ def main():
           'arm cannot quietly become hybrid')
     check('rule metaspades keeps its own output path',
           'output/assemble/metaspades/{sample}.contigs.fasta' in plain)
+
+    print()
+    print('polishing and lambda removal (long_reads.smk):')
+    long_reads = open(LONG_READS).read()
+    for rule in ('polish_long_read_assembly', 'remove_control_strand'):
+        rb = rule_body(long_reads, rule)
+        m = re.search(r'lr_assembler="([^"]+)"', rb)
+        allowed = m.group(1).split('|') if m else []
+        check(f'{rule} accepts metaspades_hybrid', 'metaspades_hybrid' in allowed,
+              'unpolished hybrid gap and repeat sequence differed from both '
+              'polished long-read assemblies at ~230 substitutions per 100 kb')
+        check(f'{rule} does not accept metaspades or megahit',
+              'metaspades' not in allowed and 'megahit' not in allowed,
+              'short-read assemblies write contigs.fasta themselves; a second '
+              'producer would make the DAG ambiguous')
 
     print()
     print('config:')

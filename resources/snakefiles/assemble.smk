@@ -87,13 +87,22 @@ rule metaspades_hybrid:
     choose between them. A flag on rule metaspades would overwrite one with
     the other.
 
+    The output is a draft. Sequence that metaSPAdes builds across gaps and
+    repeats with the long reads carries their errors: in WF18_Sprockett_2026,
+    hybrid MAG sequence absent from the matching metaSPAdes MAG differed from
+    both polished Flye and polished myloasm at about 230 substitutions and 8
+    indels per 100 kb, against about 13 and 0.7 in sequence the two share.
+    The draft therefore goes through the same short-read polishing and DNA
+    Control Strand removal as the flye and myloasm drafts (long_reads.smk),
+    which write {sample}.contigs.fasta in this directory.
+
     """
     input:
         fastq1=rules.host_filter.output.nonhost_R1,
         fastq2=rules.host_filter.output.nonhost_R2,
         long_reads="output/qc/host_filter_ont/nonhost/{sample}.ont.fastq.gz"
     output:
-        contigs="output/assemble/metaspades_hybrid/{sample}.contigs.fasta",
+        draft="output/assemble/metaspades_hybrid/{sample}.draft.fasta",
     params:
         temp_dir=directory("output/{sample}_hybrid_temp/"),
         extra=config['params']['metaspades']['extra']
@@ -124,8 +133,9 @@ rule metaspades_hybrid:
           {params.extra} \
           2> {log} 1>&2
 
-        # move and rename the contigs file into a permanent directory
-        mv {params.temp_dir}/contigs.fasta {output.contigs}
+        # move the contigs into a permanent directory as the draft; polishing
+        # and lambda removal (long_reads.smk) make <sample>.contigs.fasta
+        mv {params.temp_dir}/contigs.fasta {output.draft}
         rm -rf {params.temp_dir}
         """
 

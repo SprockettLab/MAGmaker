@@ -96,6 +96,7 @@ long_read_assembler_exclude: []
 # the short reads and works at any long-read depth, so it is the only route
 # by which a sample with very few long reads can use them at all. The two
 # fail in opposite directions, which is why both exist.
+# The hybrid assembly is polished and lambda-screened like a long-read one.
 hybrid_assemblers: []
 # - metaspades_hybrid   # metaSPAdes --nanopore; much more RAM than metaspades
 

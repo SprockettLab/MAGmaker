@@ -9,6 +9,10 @@ lambda removal must take out the lambda contig. Flye itself is not run: the
 draft is written where rule flye would write it, after the long-read host
 filter has run, so Snakemake treats it as up to date.
 
+The same is then done for a hybrid metaSPAdes draft (rule metaspades_hybrid),
+with SPAdes-style contig names: it must be polished and lambda-screened the
+same way, and metaSPAdes itself must not run.
+
 Needs on PATH: snakemake, minimap2, samtools, seqkit, bowtie2, fastp, pigz,
 bwa, polypolish, pypolca. Run from the repository root:
 
@@ -95,6 +99,7 @@ def main():
     with open(os.path.join(tmp, 'over.yaml'), 'w') as fh:
         yaml.safe_dump({'metadata': os.path.join(tmp, 'metadata.txt'),
                         'long_read_assemblers': ['flye'],
+                        'hybrid_assemblers': ['metaspades_hybrid'],
                         'host_filter': {'boardercollie': False,
                                         'genome': os.path.join(tmp, 'host.fna'), 'db_dir': tmp},
                         'params': {'long_reads': {'control_strand_fasta': os.path.join(tmp, 'lambda.fa')}}},
@@ -135,6 +140,32 @@ def main():
         check("draft kept beside the polished contigs", os.path.exists(os.path.join(asm, 'S.draft.fasta')))
         removed = read_fasta(os.path.join(asm, 'S.control_strand.fasta'))
         check("lambda contig kept aside", list(removed) == ['S__flye__contig_2'])
+
+    # The hybrid draft: same planted errors, SPAdes contig names, no renaming.
+    hyb = os.path.join(tmp, 'output', 'assemble', 'metaspades_hybrid')
+    os.makedirs(hyb, exist_ok=True)
+    good = f'NODE_1_length_{len(truth)}_cov_30.0'
+    bad = 'NODE_2_length_20000_cov_5.0'
+    with open(os.path.join(hyb, 'S.draft.fasta'), 'w') as fh:
+        fh.write(f'>{good}\n' + ''.join(draft) + f'\n>{bad}\n' + lam[1000:21000] + '\n')
+    p = snakemake(tmp, 'output/assemble/metaspades_hybrid/S.contigs.fasta')
+    out = p.stdout + p.stderr
+    log = os.path.join(tmp, 'output', 'logs', 'assemble', 'polish', 'metaspades_hybrid', 'S.log')
+    if p.returncode and os.path.exists(log):
+        out += '\n--- polish log ---\n' + open(log).read()
+    check("hybrid draft is polished and lambda-screened", p.returncode == 0, out)
+    if p.returncode == 0:
+        check("metaSPAdes itself was not rerun", 'rule metaspades_hybrid:' not in out)
+        final = read_fasta(os.path.join(hyb, 'S.contigs.fasta'))
+        check("hybrid: lambda contig removed, bacterial contig kept", list(final) == [good],
+              list(final))
+        check("hybrid: polishing restored the true sequence", final.get(good) == truth,
+              sum(a != b for a, b in zip(final.get(good, ''), truth)))
+        rows = {l.split('\t')[0]: l.rstrip('\n').split('\t')
+                for l in open(os.path.join(hyb, 'S.polish_changes.tsv'))
+                if not l.startswith(('#', 'contig\t'))}
+        check("hybrid: 3 changes recorded", rows.get(good, [''] * 5)[4] == '3', rows.get(good))
+        check("hybrid: draft kept", os.path.exists(os.path.join(hyb, 'S.draft.fasta')))
     shutil.rmtree(tmp)
 
 
