@@ -132,6 +132,7 @@ First-attempt memory overrides it sets (`set-resources`):
 | `run_DAS_Tool`, `run_gunc`, `run_genomad` | 32 GB (DIAMOND / marker search) |
 | `run_checkv` | 16 GB |
 | `run_gtdbtk` (classify) | 128 GB → 256 GB → 320 GB (escalates on retry) |
+| `quast` | 16 GB → 32 GB → 48 GB (config `mem_mb.quast`, set on the rule, not the profile) |
 
 Runtimes are no longer set in the profile — as of 2026-08-19 they moved to
 `runtime_escalate()` calls on the rules themselves, which grow the wall-clock

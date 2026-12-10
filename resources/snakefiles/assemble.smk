@@ -255,6 +255,12 @@ rule quast:
         outdir=directory("output/assemble/{assembler}/quast/{sample}/")
     threads:
         1
+    retries:
+        config['retries'].get('quast', 2)
+    resources:
+        # Grows with each retry; see mem_mb.quast in config.yaml. The flat
+        # 8 GB profile default gave every retry the same memory.
+        mem_mb=mem_escalate('quast', base_default=16000),
     log:
         "output/logs/assemble/{assembler}/quast/{sample}.log"
     conda:
