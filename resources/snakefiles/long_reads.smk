@@ -261,6 +261,8 @@ rule myloasm:
 # Careful mode ignores reads that align equally well to several places and
 # changes a base only with strong agreement, so related strains in one sample
 # are less likely to pull a contig toward the wrong one.
+# The hybrid draft (assemble.smk, rule metaspades_hybrid) is polished the same
+# way: its long-read-built gap and repeat sequence carries long-read errors.
 # ---------------------------------------------------------------------------
 
 _single_end_lr = [s for s in long_read_samples if is_single_end(s)]
@@ -310,7 +312,7 @@ rule polish_long_read_assembly:
         workdir="output/assemble/{lr_assembler}/{sample}_polish",
         script=os.path.join(LONG_READ_SCRIPTS, "polish_changes.py")
     wildcard_constraints:
-        lr_assembler="flye|myloasm"
+        lr_assembler="flye|myloasm|metaspades_hybrid"
     conda:
         "../env/polish.yaml"
     threads:
@@ -379,7 +381,7 @@ rule remove_control_strand:
         min_fraction=long_read_param("control_strand_min_aligned_fraction", 0.5),
         script=os.path.join(LONG_READ_SCRIPTS, "control_strand.py")
     wildcard_constraints:
-        lr_assembler="flye|myloasm"
+        lr_assembler="flye|myloasm|metaspades_hybrid"
     conda:
         "../env/long_read_qc.yaml"
     threads: 4

@@ -579,6 +579,12 @@ For each such sample MAGmaker:
    circular contigs of at least 500 kb offered as candidate bins. MAG QC and
    the viral track run as for every assembly.
 
+With `hybrid_assemblers: [metaspades_hybrid]`, each such sample also gets a
+metaSPAdes `--nanopore` assembly. Its sequence across gaps and repeats is
+built with the long reads, so it goes through steps 3 and 4 as well; the
+draft is `output/assemble/metaspades_hybrid/<sample>.draft.fasta` and the
+binned assembly is `<sample>.contigs.fasta` beside it.
+
 ### Migrating from samples.txt + units.txt
 
 `samples.txt` is no longer used -- its only role was listing sample names,
