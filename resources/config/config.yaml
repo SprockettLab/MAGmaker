@@ -749,6 +749,14 @@ mem_mb:
   metaspades_hybrid: 192000
   metaspades_hybrid_min: 48000
   metaspades_hybrid_per_mb: 35
+  # QUAST, one job per assembly. Grows with each retry (16, 32, 48 GB). At the
+  # flat 8 GB profile default, QUAST on the polished WF18_Sprockett_2026
+  # v2193 metaspades_hybrid assembly (975 Mbp, 2026-12-10) was killed
+  # OUT_OF_MEMORY on 3 of 3 attempts, each after about 1 minute. sacct
+  # recorded a MaxRSS of only 1.4 GB, so the peak fell between samples and
+  # was not measured; 16 GB is a first value, not a measured one.
+  quast: 16000
+  quast_max: 64000
   multiqc: 32000
   checkm2: 32000
   # GTDB-Tk's memory is dominated by pplacer during classify_wf, which loads
