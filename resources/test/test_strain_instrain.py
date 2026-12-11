@@ -240,7 +240,7 @@ def main():
         code2, out2 = snakemake(
             work, [os.path.join('output/strain/S/mapping/lr_one.sorted.bam')],
             cfg, stub_dir, env)
-        ok = code2 != 0 and 'short reads only' in out2
+        ok = code2 != 0 and 'bowtie2 is short-read only' in out2
         print(('PASS  ' if ok else 'FAIL  ')
               + 'asking to map the ont row fails with a clear reason')
         failures += 0 if ok else 1
