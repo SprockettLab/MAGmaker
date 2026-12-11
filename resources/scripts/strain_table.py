@@ -27,11 +27,15 @@ The table is tab-separated with a header. Columns:
                   unique when a Set draws on more than one run
   Run_Dir         absolute path to the MAGmaker run directory
   Run_Sample      the sample's name inside Run_Dir
-  Platform        illumina (paired), illumina_se (single-end) or ont; selects
-                  the host-filtered read location and which files are required
+  Platform        illumina (paired), illumina_se (single-end), ont, or none.
+                  Selects the host-filtered read location and which files are
+                  required. `none` contributes MAGs and no reads, which is how
+                  one library's MAGs from a SECOND run are added without
+                  mapping that library twice
   MAG_Assembler   the assembler whose MAGs this sample contributes, matched
-                  against mag_summary.tsv's Assembler column. Empty means the
-                  sample contributes reads only
+                  against mag_summary.tsv's Assembler column. A comma-separated
+                  list takes several; `*` takes every assembler the run has for
+                  that sample. Empty means the sample contributes reads only
   Subject         subject (animal) identifier; AlleleFlux subjectID
   Group           group label; AlleleFlux group
   Time            timepoint; AlleleFlux time. Empty for a single-timepoint set
@@ -52,7 +56,10 @@ REQUIRED_COLUMNS = ['Set', 'Sample', 'Run', 'Run_Dir', 'Run_Sample',
                     'Platform', 'MAG_Assembler', 'Subject', 'Group', 'Time',
                     'Replicate']
 
-PLATFORMS = ('illumina', 'illumina_se', 'ont')
+PLATFORMS = ('illumina', 'illumina_se', 'ont', 'none')
+
+# MAG_Assembler value meaning "every assembler this run has for this sample".
+ALL_ASSEMBLERS = '*'
 
 # Host-filtered reads, relative to a run directory. The paired and single-end
 # short-read filters write to the same place; the long-read filter does not.
@@ -124,6 +131,11 @@ def read_strain_table(path):
             raise StrainTableError(
                 '%s line %d: Run_Dir must be absolute, got %r'
                 % (path, line, row['Run_Dir']))
+        if row['Platform'] == 'none' and not row['MAG_Assembler']:
+            raise StrainTableError(
+                '%s line %d: Platform none with no MAG_Assembler contributes '
+                'nothing. Give an assembler, or remove the row.'
+                % (path, line))
         key = (row['Set'], row['Sample'])
         if key in seen:
             raise StrainTableError(
@@ -144,7 +156,8 @@ def sets_in(rows):
 
 def read_paths(row):
     """in : one strain table row
-       out: list of (read_label, absolute path) for its host-filtered reads
+       out: list of (read_label, absolute path) for its host-filtered reads;
+            empty for a Platform `none` row, which contributes MAGs only
 
     Which files are expected comes from Platform, NOT from what happens to be
     on disk. Inferring "single-end" from a missing R2 would stage a paired
@@ -153,6 +166,8 @@ def read_paths(row):
     Say illumina_se to mean single-end; plan_links then reports a missing R2
     of an `illumina` row as the missing file it is."""
     run = row['Run_Dir']
+    if row['Platform'] == 'none':
+        return []
     if row['Platform'] == 'ont':
         return [('ont', os.path.join(run, ONT_READS.format(
             sample=row['Run_Sample'])))]
@@ -339,9 +354,25 @@ def select_mag_records(rows, filters):
         run_dir = row['Run_Dir']
         if run_dir not in summaries:
             summaries[run_dir] = read_mag_summary(run_dir)
-        matched = [m for m in summaries[run_dir]
-                   if m.get('Sample_ID') == row['Run_Sample']
-                   and m.get('Assembler') == row['MAG_Assembler']]
+        wanted = [a.strip() for a in row['MAG_Assembler'].split(',')
+                  if a.strip()]
+        for_sample = [m for m in summaries[run_dir]
+                      if m.get('Sample_ID') == row['Run_Sample']]
+        if wanted == [ALL_ASSEMBLERS]:
+            matched = for_sample
+        else:
+            matched = [m for m in for_sample
+                       if m.get('Assembler') in wanted]
+            missing = sorted(set(wanted)
+                             - set(m.get('Assembler') for m in for_sample))
+            if missing:
+                raise StrainTableError(
+                    'line %d: Sample_ID %s in %s has no mag_summary rows for '
+                    'assembler(s) %s. It has: %s'
+                    % (row['_line'], row['Run_Sample'], run_dir,
+                       ', '.join(missing),
+                       ', '.join(sorted(set(m.get('Assembler', '')
+                                            for m in for_sample)) or ['none'])))
         if not matched:
             raise StrainTableError(
                 'line %d: no mag_summary rows for Sample_ID %s with Assembler '
@@ -349,6 +380,10 @@ def select_mag_records(rows, filters):
                               row['MAG_Assembler'], run_dir))
         stats['mags_considered'] += len(matched)
         for mag in matched:
+            # mag_summary carries a row for a sample that produced no MAGs,
+            # with an empty MAG_ID and no Original_Path. It is not a genome.
+            if not mag.get('MAG_ID', '').strip():
+                continue
             if not _passes(mag, filters):
                 stats['mags_filtered_out'] += 1
                 continue

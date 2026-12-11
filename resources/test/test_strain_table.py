@@ -227,6 +227,54 @@ def main():
                 % s['mags_kept'])
         failures += 0 if ok else 1
 
+        # Platform none contributes MAGs and no reads: that is how a second
+        # run's MAGs are added for a library already mapped from another row,
+        # without mapping that library twice.
+        multi = st.read_strain_table(write_table(
+            os.path.join(tmp, 'multiarm.tsv'),
+            [['M', 'lib1', 'A', run_a, 's1', 'illumina', 'megahit',
+              'v1', 'g', 'T1', '1'],
+             ['M', 'lib1__other', 'B', run_b, 't1', 'none', 'flye',
+              'v1', 'g', 'T1', '1']]))
+        links_m, stats_m = st.plan_links(multi, os.path.join(tmp, 'stage/M'),
+                                         {})
+        reads_m = [d for d, _, _ in links_m if '/reads/' in d]
+        mags_m = sorted(os.path.basename(d) for d, _, _ in links_m
+                        if '/mags/' in d)
+        # s1 has three megahit MAGs; the none row adds run B's one.
+        ok = (len(reads_m) == 2
+              and mags_m == ['A__MAG_0001.fa', 'A__MAG_0002.fa',
+                             'A__MAG_0005.fa', 'B__MAG_0001.fa']
+              and stats_m['missing_files'] == [])
+        print(('PASS  ' if ok else 'FAIL  ')
+              + 'Platform none adds a second run\'s MAGs with no reads '
+                '(%d read files, mags %s)' % (len(reads_m), mags_m))
+        failures += 0 if ok else 1
+
+        # MAG_Assembler: a list, and * for every assembler the run has.
+        star = st.read_strain_table(write_table(
+            os.path.join(tmp, 'star.tsv'),
+            [['S', 'all_asm', 'A', run_a, 's2', 'illumina', '*',
+              'v2', 'g', 'T1', '1']]))
+        _, s_star = st.select_mags(star, {})
+        listed = st.read_strain_table(write_table(
+            os.path.join(tmp, 'listed.tsv'),
+            [['S', 'two_asm', 'A', run_a, 's2', 'illumina',
+              'megahit,metaspades', 'v2', 'g', 'T1', '1']]))
+        _, s_listed = st.select_mags(listed, {})
+        one = st.read_strain_table(write_table(
+            os.path.join(tmp, 'one.tsv'),
+            [['S', 'one_asm', 'A', run_a, 's2', 'illumina', 'megahit',
+              'v2', 'g', 'T1', '1']]))
+        _, s_one = st.select_mags(one, {})
+        ok = (s_one['mags_kept'] == 1 and s_listed['mags_kept'] == 2
+              and s_star['mags_kept'] == 2)
+        print(('PASS  ' if ok else 'FAIL  ')
+              + 'MAG_Assembler: one %d, list %d, * %d (s2 has megahit and '
+                'metaspades)' % (s_one['mags_kept'], s_listed['mags_kept'],
+                                 s_star['mags_kept']))
+        failures += 0 if ok else 1
+
         # Platform decides which read files are expected, not the disk. A
         # declared-paired row with no R2 must report the R2 as missing; a
         # declared-single-end row must not ask for one.
@@ -269,6 +317,20 @@ def main():
         failures += 0 if ok else 1
 
         # Rejections.
+        failures += expect_error(
+            'Platform none with no MAG_Assembler is rejected',
+            lambda: st.read_strain_table(write_table(
+                os.path.join(tmp, 'nothing.tsv'),
+                [['S', 'a', 'A', run_a, 's1', 'none', '',
+                  'v', 'g', '', '1']])),
+            'contributes nothing')
+        failures += expect_error(
+            'a named assembler the run does not have is rejected',
+            lambda: st.select_mags(st.read_strain_table(write_table(
+                os.path.join(tmp, 'noasm2.tsv'),
+                [['S', 'a', 'A', run_a, 's1', 'illumina', 'megahit,myloasm',
+                  'v', 'g', '', '1']])), {}),
+            'has no mag_summary rows for assembler')
         failures += expect_error(
             'mimag_quality with min_completeness is rejected',
             lambda: st.resolve_filters({'mimag_quality': 'HQ',

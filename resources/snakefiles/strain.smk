@@ -356,16 +356,22 @@ def mappable_rows(name):
     The strain track is short-read only. bowtie2 cannot align ONT reads at
     all, and popANI on reads with ONT's error rate would not mean what the
     threshold assumes, so an `ont` row is excluded here rather than mapped
-    badly. Which rows were excluded is written into the set's
-    compare_inputs.txt, never just dropped."""
+    badly. A `none` row has no reads by design: it exists to add a second
+    run's MAGs for a library already mapped from another row, without mapping
+    that library twice. Which rows were excluded, and why, is written into the
+    set's compare_inputs.txt, never just dropped."""
     return [r for r in rows_for_set(name)
             if r['Platform'].startswith('illumina')]
 
 
 def excluded_rows(name):
     """in : a Set name; out: its rows excluded from mapping, with the reason"""
-    return [(r['Sample'], 'Platform %s: bowtie2 is short-read only'
-             % r['Platform'])
+    why = {
+        'ont': 'Platform ont: bowtie2 is short-read only',
+        'none': 'Platform none: contributes MAGs only, by design',
+    }
+    return [(r['Sample'], why.get(r['Platform'],
+                                  'Platform %s is not mapped' % r['Platform']))
             for r in rows_for_set(name)
             if not r['Platform'].startswith('illumina')]
 
@@ -386,8 +392,9 @@ def sample_read_files(wildcards):
                             % (wildcards.strain_set, wildcards.sample))
     if not row['Platform'].startswith('illumina'):
         raise WorkflowError(
-            'set %s sample %s is Platform %s; the strain track maps short '
-            'reads only. Use that animal\'s illumina row instead.'
+            'set %s sample %s is Platform %s, which this track does not map: '
+            'ont because bowtie2 is short-read only, none because the row '
+            'contributes MAGs only. Map that library from its illumina row.'
             % (wildcards.strain_set, wildcards.sample, row['Platform']))
     base = os.path.join(strain_outdir, wildcards.strain_set, 'reads')
     reads = [os.path.join(base, '%s.R1.fastq.gz' % wildcards.sample)]

@@ -37,8 +37,8 @@ One row per sample.
 | `Run` | short label for the source run. Keeps MAG names unique when a set draws on more than one run: a staged MAG is named `<Run>__<MAG_ID>.fa` |
 | `Run_Dir` | absolute path to the MAGmaker run directory |
 | `Run_Sample` | the sample's name inside `Run_Dir` |
-| `Platform` | `illumina` (paired), `illumina_se` (single-end) or `ont`. Selects the host-filtered read location and which files are required |
-| `MAG_Assembler` | the assembler whose MAGs this sample contributes, matched against that run's `mag_summary.tsv`. Empty means the sample contributes reads only |
+| `Platform` | `illumina` (paired), `illumina_se` (single-end), `ont`, or `none`. Selects the host-filtered read location and which files are required. `none` contributes MAGs and no reads |
+| `MAG_Assembler` | the assembler whose MAGs this sample contributes, matched against that run's `mag_summary.tsv`. A comma-separated list takes several; `*` takes every assembler the run has for that sample. Empty means the sample contributes reads only |
 | `Subject` | subject (animal) identifier. AlleleFlux `subjectID` |
 | `Group` | group label. AlleleFlux `group` |
 | `Time` | timepoint. AlleleFlux `time`. Leave empty for a single-timepoint set |
@@ -49,6 +49,24 @@ The same animal and timepoint can appear in two runs under different names, and 
 
 `Platform` says which read files are expected rather than letting the stage infer it from what is on disk.
 Inferring single-end from a missing R2 would stage a paired sample as single-end whenever its R2 was lost or had not finished copying, and the analysis would then run on half the reads with nothing to show it.
+
+### A library assembled by several arms
+
+The same sequencing library is usually assembled by more than one arm, and all of those MAGs belong in the reference, because each assembler recovers genomes the others miss.
+The reads, though, must be mapped **once**.
+A library mapped twice would put pairs in `inStrain compare` that are the same library against itself: every genome at popANI around 100%, sitting in the comparison table looking exactly like perfect transmission.
+
+So each library gets one read-bearing row, and every other run holding it gets a `Platform: none` row that contributes that run's MAGs and no reads.
+`MAG_Assembler: *` takes every assembler a run has for that sample, so a long-read sample's megahit, flye, myloasm and hybrid MAGs come from one row rather than four.
+
+```
+Set	Sample	Run	Run_Dir	Run_Sample	Platform	MAG_Assembler	Subject	Group	Time	Replicate
+all	lib1	arm_a	/abs/path/<runA>	v2980_Infant_Day7	illumina	*	v2980	infant	Day7	1
+all	lib1__arm_b	arm_b	/abs/path/<runB>	v2980_Infant_Day7	none	*	v2980	infant	Day7	1
+```
+
+A `none` row with no `MAG_Assembler` contributes nothing and is rejected.
+A named assembler the run does not have is rejected too, listing what the run does have, rather than silently contributing nothing.
 
 Example:
 
