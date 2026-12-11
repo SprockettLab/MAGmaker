@@ -337,3 +337,389 @@ rule dereplicate_strain_all:
     input:
         expand(os.path.join(strain_outdir, '{strain_set}', 'derep_params.txt'),
                strain_set=strain_sets)
+
+
+map_config = strain_config.get('map', {}) or {}
+instrain_config = strain_config.get('instrain', {}) or {}
+
+
+def set_path(wildcards, *parts):
+    """in : wildcards carrying strain_set, and path parts
+       out: that path inside the set's staging directory"""
+    return os.path.join(strain_outdir, wildcards.strain_set, *parts)
+
+
+def mappable_rows(name):
+    """in : a Set name
+       out: its rows whose reads bowtie2 can align
+
+    The strain track is short-read only. bowtie2 cannot align ONT reads at
+    all, and popANI on reads with ONT's error rate would not mean what the
+    threshold assumes, so an `ont` row is excluded here rather than mapped
+    badly. Which rows were excluded is written into the set's
+    compare_inputs.txt, never just dropped."""
+    return [r for r in rows_for_set(name)
+            if r['Platform'].startswith('illumina')]
+
+
+def excluded_rows(name):
+    """in : a Set name; out: its rows excluded from mapping, with the reason"""
+    return [(r['Sample'], 'Platform %s: bowtie2 is short-read only'
+             % r['Platform'])
+            for r in rows_for_set(name)
+            if not r['Platform'].startswith('illumina')]
+
+
+def sample_read_files(wildcards):
+    """in : wildcards carrying strain_set and sample
+       out: the staged read paths for that sample, R1 first
+
+    Used as PARAMS, not as input. The staged reads are symlinks created by
+    stage_strain_set as a side effect, not declared outputs, so naming them as
+    input would leave Snakemake unable to build the DAG. Depending on the
+    set's .staged sentinel is the real guarantee: that rule refuses to finish
+    while any source file is missing."""
+    row = next((r for r in rows_for_set(wildcards.strain_set)
+                if r['Sample'] == wildcards.sample), None)
+    if row is None:
+        raise WorkflowError('set %s has no sample %s'
+                            % (wildcards.strain_set, wildcards.sample))
+    if not row['Platform'].startswith('illumina'):
+        raise WorkflowError(
+            'set %s sample %s is Platform %s; the strain track maps short '
+            'reads only. Use that animal\'s illumina row instead.'
+            % (wildcards.strain_set, wildcards.sample, row['Platform']))
+    base = os.path.join(strain_outdir, wildcards.strain_set, 'reads')
+    reads = [os.path.join(base, '%s.R1.fastq.gz' % wildcards.sample)]
+    if row['Platform'] == 'illumina':
+        reads.append(os.path.join(base, '%s.R2.fastq.gz' % wildcards.sample))
+    return reads
+
+
+rule build_megamag:
+    """
+    Concatenates the dereplicated genomes into one mapping reference (the
+    MegaMAG) and writes the scaffold-to-bin file in the same pass.
+
+    Every contig header is REWRITTEN to <genome>.fa_<contig>. It cannot be
+    kept: assembler contig names such as MEGAHIT's k141_75164 are unique only
+    within one sample's own assembly, so concatenating genomes from different
+    samples yields duplicate names, which makes a duplicate SAM header and
+    fails every mapping job identically. That has been a real, hit failure
+    before, which is why this rule checks for duplicates and refuses rather
+    than trusting the rewrite to have worked.
+
+    The <genome>.fa_<contig> form is AlleleFlux's required layout, and it is
+    harmless to inStrain, which takes genome membership from the
+    scaffold-to-bin file rather than from the names. Using it here keeps an
+    AlleleFlux profile possible later without remapping.
+    """
+    input:
+        genomes = os.path.join(strain_outdir, '{strain_set}', 'derep',
+                               'dereplicated_genomes')
+    output:
+        fasta = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                             'megamag.fna'),
+        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                           'megamag.stb'),
+        report = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                              'megamag_report.txt')
+    log:
+        'output/logs/strain/build_megamag/{strain_set}.log'
+    run:
+        genomes = sorted(f for f in os.listdir(input.genomes)
+                         if f.endswith(('.fa', '.fna', '.fasta')))
+        if not genomes:
+            raise WorkflowError(
+                'set %s: no genomes in %s, so there is no reference to build'
+                % (wildcards.strain_set, input.genomes))
+        seen = {}
+        n_contigs = 0
+        total_bp = 0
+        os.makedirs(os.path.dirname(output.fasta), exist_ok=True)
+        with open(output.fasta, 'w') as fa, open(output.stb, 'w') as stb:
+            for genome in genomes:
+                # dRep's genome file names are already unique, so prefixing
+                # with the file name is what makes every scaffold unique.
+                tag = genome
+                with open(os.path.join(input.genomes, genome)) as fh:
+                    for line in fh:
+                        if line.startswith('>'):
+                            contig = line[1:].split()[0]
+                            scaffold = '%s_%s' % (tag, contig)
+                            if scaffold in seen:
+                                raise WorkflowError(
+                                    'set %s: scaffold %s would appear twice '
+                                    '(from %s and %s). bowtie2 and inStrain '
+                                    'both need unique names.'
+                                    % (wildcards.strain_set, scaffold,
+                                       seen[scaffold], genome))
+                            seen[scaffold] = genome
+                            n_contigs += 1
+                            fa.write('>%s\n' % scaffold)
+                            stb.write('%s\t%s\n' % (scaffold, tag))
+                        else:
+                            fa.write(line)
+                            total_bp += len(line.strip())
+        with open(output.report, 'w') as fh:
+            fh.write('set: %s\n' % wildcards.strain_set)
+            fh.write('genomes: %d\n' % len(genomes))
+            fh.write('scaffolds: %d\n' % n_contigs)
+            fh.write('total_bp: %d\n' % total_bp)
+            fh.write('header form: <genome file name>_<contig name>\n')
+            fh.write('duplicate scaffold names: 0 (checked; the rule fails '
+                     'if any)\n')
+        shutil.copyfile(output.report, log[0])
+
+
+rule bowtie2_index_megamag:
+    """
+    bowtie2 index of one set's MegaMAG.
+
+    Tracks a sentinel rather than fixed .bt2 files: bowtie2-build writes
+    small-index (.bt2) files below about 4 Gbp and large-index (.bt2l) files
+    above it, and a MegaMAG of a whole cohort's species representatives can
+    land either side. `bowtie2 -x` detects the layout at align time. Same
+    reasoning as the host index in host_index_prebuilt.smk.
+    """
+    input:
+        fasta = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                             'megamag.fna')
+    output:
+        done = touch(os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                                  'megamag.bowtie2_build.done'))
+    params:
+        base = lambda wildcards: set_path(wildcards, 'megamag', 'megamag'),
+        extra = map_config.get('bowtie2_build_extra', '')
+    threads:
+        config.get('threads', {}).get('strain_bowtie2_build', 32)
+    retries:
+        config.get('retries', {}).get('bowtie2_index_megamag', 2)
+    resources:
+        mem_mb = strain_mem_escalate('bowtie2_index_megamag',
+                                     base_default=64000),
+        runtime = strain_runtime_escalate('bowtie2_index_megamag',
+                                          base_default=480)
+    conda:
+        '../env/bowtie2.yaml'
+    log:
+        'output/logs/strain/bowtie2_index_megamag/{strain_set}.log'
+    benchmark:
+        'output/benchmarks/strain/bowtie2_index_megamag/{strain_set}.txt'
+    shell:
+        """
+        bowtie2-build --threads {threads} {params.extra} \
+            {input.fasta} {params.base} > {log} 2>&1
+        """
+
+
+rule map_strain_sample:
+    """
+    Maps one staged sample against its set's MegaMAG, keeping a sorted,
+    indexed BAM.
+
+    These BAMs are NOT temp(), unlike the per-sample pipeline's: inStrain
+    profile reads them, and a second analysis of the same set should not have
+    to remap. They are the large output of this track.
+    """
+    input:
+        staged = os.path.join(strain_outdir, '{strain_set}', '.staged'),
+        index = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                             'megamag.bowtie2_build.done')
+    output:
+        bam = os.path.join(strain_outdir, '{strain_set}', 'mapping',
+                           '{sample}.sorted.bam'),
+        bai = os.path.join(strain_outdir, '{strain_set}', 'mapping',
+                           '{sample}.sorted.bam.bai')
+    params:
+        base = lambda wildcards: set_path(wildcards, 'megamag', 'megamag'),
+        reads = sample_read_files,
+        reads_arg = lambda wildcards: (
+            '-1 %s -2 %s' % tuple(sample_read_files(wildcards))
+            if len(sample_read_files(wildcards)) == 2
+            else '-U %s' % sample_read_files(wildcards)[0]),
+        extra = map_config.get('bowtie2_extra', '')
+    threads:
+        config.get('threads', {}).get('strain_bowtie2', 16)
+    retries:
+        config.get('retries', {}).get('map_strain_sample', 2)
+    resources:
+        mem_mb = strain_mem_escalate('map_strain_sample', base_default=32000),
+        runtime = strain_runtime_escalate('map_strain_sample',
+                                          base_default=480)
+    conda:
+        '../env/bowtie2.yaml'
+    log:
+        'output/logs/strain/map_strain_sample/{strain_set}/{sample}.log'
+    benchmark:
+        'output/benchmarks/strain/map_strain_sample/{strain_set}/{sample}.txt'
+    shell:
+        """
+        # The staged reads are symlinks made by stage_strain_set, which
+        # refuses to finish while any source is missing; this re-checks at
+        # run time because a set can be staged long before it is mapped.
+        for f in {params.reads}; do
+            if [ ! -e "$f" ]; then
+                echo "staged read file missing: $f (re-run stage_strain_set)" \
+                  | tee {log} >&2
+                exit 1
+            fi
+        done
+
+        bowtie2 -p {threads} -x {params.base} {params.reads_arg} \
+            {params.extra} 2> {log} \
+          | samtools sort -@ {threads} -o {output.bam} - 2>> {log}
+        samtools index -@ {threads} {output.bam} 2>> {log}
+        """
+
+
+rule instrain_profile:
+    """
+    inStrain profile for one sample against its set's MegaMAG.
+
+    --database_mode is what makes per-genome information exist in the profile
+    at all, which instrain_compare then needs; --skip_plot_generation because
+    the plots are unused here and cost time.
+    """
+    input:
+        bam = os.path.join(strain_outdir, '{strain_set}', 'mapping',
+                           '{sample}.sorted.bam'),
+        bai = os.path.join(strain_outdir, '{strain_set}', 'mapping',
+                           '{sample}.sorted.bam.bai'),
+        fasta = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                             'megamag.fna'),
+        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                           'megamag.stb')
+    output:
+        done = touch(os.path.join(strain_outdir, '{strain_set}', 'profiles',
+                                  '{sample}.done'))
+    params:
+        outdir = lambda wildcards: set_path(wildcards, 'profiles',
+                                            wildcards.sample),
+        extra = instrain_config.get('profile_extra', '')
+    threads:
+        config.get('threads', {}).get('instrain_profile', 16)
+    retries:
+        config.get('retries', {}).get('instrain_profile', 2)
+    resources:
+        mem_mb = strain_mem_escalate('instrain_profile', base_default=64000),
+        runtime = strain_runtime_escalate('instrain_profile', base_default=720)
+    conda:
+        '../env/instrain.yaml'
+    log:
+        'output/logs/strain/instrain_profile/{strain_set}/{sample}.log'
+    benchmark:
+        'output/benchmarks/strain/instrain_profile/{strain_set}/{sample}.txt'
+    shell:
+        # The output is a directory, tracked by a sentinel: inStrain writes a
+        # tree whose file set depends on the data (a sample with no coverage
+        # produces no genome_info.tsv), so declaring the files would make a
+        # legitimately sparse profile look like a failed job.
+        """
+        rm -rf {params.outdir}
+        inStrain profile {input.bam} {input.fasta} \
+            -o {params.outdir} \
+            -s {input.stb} \
+            -p {threads} \
+            --database_mode --skip_plot_generation \
+            {params.extra} > {log} 2>&1
+        """
+
+
+rule instrain_compare:
+    """
+    Pairwise popANI across one set's profiles.
+
+    inStrain compare fails outright the moment ONE input profile lacks
+    genome-level information, and a sample with essentially no coverage
+    against the MegaMAG never produces that file. So the usable profiles are
+    selected at run time rather than assumed, and every sample left out is
+    named in compare_inputs.txt together with why. Samples excluded earlier
+    for being long-read are listed there too: a sample missing from an
+    analysis has to be visible in that analysis's own output, not merely
+    absent.
+    """
+    input:
+        profiles = lambda wildcards: expand(
+            os.path.join(strain_outdir, '{strain_set}', 'profiles',
+                         '{sample}.done'),
+            strain_set=wildcards.strain_set,
+            sample=[r['Sample'] for r in mappable_rows(wildcards.strain_set)]),
+        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                           'megamag.stb')
+    output:
+        done = touch(os.path.join(strain_outdir, '{strain_set}',
+                                  'compare.done')),
+        inputs_txt = os.path.join(strain_outdir, '{strain_set}',
+                                  'compare_inputs.txt')
+    params:
+        outdir = lambda wildcards: set_path(wildcards, 'compare'),
+        profiles_dir = lambda wildcards: set_path(wildcards, 'profiles'),
+        samples = lambda wildcards: [r['Sample'] for r
+                                     in mappable_rows(wildcards.strain_set)],
+        excluded = lambda wildcards: excluded_rows(wildcards.strain_set),
+        extra = instrain_config.get('compare_extra', '')
+    threads:
+        config.get('threads', {}).get('instrain_compare', 32)
+    retries:
+        config.get('retries', {}).get('instrain_compare', 2)
+    resources:
+        mem_mb = strain_mem_escalate('instrain_compare', base_default=128000),
+        runtime = strain_runtime_escalate('instrain_compare',
+                                          base_default=1440)
+    conda:
+        '../env/instrain.yaml'
+    log:
+        'output/logs/strain/instrain_compare/{strain_set}.log'
+    benchmark:
+        'output/benchmarks/strain/instrain_compare/{strain_set}.txt'
+    run:
+        usable, no_genome_info = [], []
+        for sample in params.samples:
+            profile = os.path.join(params.profiles_dir, sample)
+            gi = os.path.join(profile, 'output',
+                              '%s_genome_info.tsv' % sample)
+            if os.path.exists(gi) and os.path.getsize(gi) > 0:
+                usable.append(profile)
+            else:
+                no_genome_info.append(sample)
+
+        total = len(params.samples) + len(params.excluded)
+        with open(output.inputs_txt, 'w') as fh:
+            fh.write('set: %s\n' % wildcards.strain_set)
+            fh.write('samples in the strain table: %d\n' % total)
+            fh.write('compared: %d\n' % len(usable))
+            fh.write('excluded, long-read (never mapped): %d\n'
+                     % len(params.excluded))
+            for sample, why in params.excluded:
+                fh.write('  %s\t%s\n' % (sample, why))
+            fh.write('excluded, no genome-level profile info (no usable '
+                     'coverage against the MegaMAG): %d\n'
+                     % len(no_genome_info))
+            for sample in no_genome_info:
+                fh.write('  %s\n' % sample)
+            fh.write('compared samples:\n')
+            for profile in usable:
+                fh.write('  %s\n' % os.path.basename(profile))
+
+        if len(usable) < 2:
+            raise WorkflowError(
+                'set %s: only %d of %d samples have a usable profile, and a '
+                'pairwise comparison needs at least 2. See %s'
+                % (wildcards.strain_set, len(usable), total,
+                   output.inputs_txt))
+
+        shell(
+            'rm -rf {params.outdir} && '
+            'inStrain compare -i ' + ' '.join(usable) + ' '
+            '-o {params.outdir} -s {input.stb} -p {threads} '
+            '--database_mode --skip_plot_generation {params.extra} '
+            '> {log} 2>&1')
+
+
+rule strain_all:
+    """Everything, for every set in the table: stage, dereplicate, build the
+    MegaMAG, map, profile, compare."""
+    input:
+        expand(os.path.join(strain_outdir, '{strain_set}', 'compare.done'),
+               strain_set=strain_sets)

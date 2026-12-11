@@ -658,6 +658,10 @@ threads:
   # Strain track (Snakefile-strain only): dRep's -p. Its primary clustering
   # with mash and the secondary ANI comparisons both parallelise.
   drep: 16
+  strain_bowtie2_build: 32
+  strain_bowtie2: 16
+  instrain_profile: 16
+  instrain_compare: 32
   # 3  profiling
   metaphlan: 8
   kraken2: 4
@@ -974,3 +978,17 @@ strain:
     completeness: 0
     contamination: 100
     extra: ''              # any further dRep flags, passed through verbatim
+  # Mapping each staged sample against the set's MegaMAG, with bowtie2.
+  # SHORT READS ONLY: bowtie2 cannot align ONT reads, and popANI on reads with
+  # ONT's error rate would not mean what the threshold assumes, so an `ont`
+  # table row is excluded from mapping and named in the set's
+  # compare_inputs.txt rather than mapped badly.
+  map:
+    bowtie2_extra: ''
+    bowtie2_build_extra: ''
+  # inStrain. --database_mode and --skip_plot_generation are always passed:
+  # database_mode is what makes per-genome information exist in a profile at
+  # all, which compare then needs, and the plots are unused here.
+  instrain:
+    profile_extra: ''
+    compare_extra: ''
