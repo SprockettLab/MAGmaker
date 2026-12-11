@@ -882,3 +882,32 @@ retries:
   # pattern via retries alone. Give a stuck/contended attempt a fresh shot
   # instead of raising a cap the data never needed.
   megahit: 2
+
+# ═════════════════════════════════════════════════════════════════════════════
+# STRAIN TRACK (opt-in, cross-run; Snakefile-strain only)
+# ═════════════════════════════════════════════════════════════════════════════
+# Read by Snakefile-strain and nothing else. run_magmaker.sh never calls that
+# entry point, so leaving this block empty costs nothing and no arm starts a
+# strain analysis by accident.
+#
+# A strain set draws reads and MAGs from one or more finished MAGmaker runs,
+# named in a strain table (docs/strain.md). Which runs belong together is a
+# decision per analysis, which is why it lives in a table rather than being
+# derived from an arm, and why dereplication stays out of the per-sample
+# pipeline (see the scope note in resources/snakefiles/virus.smk).
+strain:
+  # Absolute path to the strain table. Required; the stage refuses to run
+  # without it rather than guessing.
+  table: ''
+  # Where staged sets are written, relative to the working directory.
+  outdir: 'output/strain'
+  # Which MAGs a row contributes, applied to its run's mag_summary.tsv. These
+  # are per-ANALYSIS settings, not per-row, so one set cannot end up with
+  # different thresholds on different rows. Empty means take every MAG of the
+  # matched sample and assembler. A MAG whose value cannot be read as a number
+  # fails the filter rather than being kept.
+  mag_filters: {}
+    # min_completeness: 50
+    # max_contamination: 10
+    # mimag_quality: 'HQ,MQ'   # comma-separated MIMAG_Quality values to keep
+    # gunc_pass: true          # keep only MAGs with GUNC_Pass true

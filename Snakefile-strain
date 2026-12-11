@@ -1,0 +1,17 @@
+"""Strain analysis entry point.
+
+Deliberately separate from Snakefile and Snakefile-bin, and deliberately
+without a default target: a strain analysis spans whichever runs an analysis
+calls for, and must never start as a side effect of running an arm. Name the
+target you want.
+
+  snakemake --snakefile Snakefile-strain stage_strain_all \
+      --config strain='{"table": "/abs/path/strain.tsv"}' --cores 4
+
+Or set the strain block in a config file and pass --configfile. See
+docs/strain.md.
+"""
+
+configfile: "config.yaml"
+
+include: "resources/snakefiles/strain.smk"
