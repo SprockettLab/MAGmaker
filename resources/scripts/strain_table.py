@@ -174,12 +174,115 @@ def read_mag_summary(run_dir):
     return rows
 
 
+# MAGmaker's MIMAG_Quality column is derived from completeness and
+# contamination alone (make_mag_summary.py: HQ is >= 90 and < 5, MQ is >= 50
+# and < 10, everything else LQ). So mimag_quality here is shorthand that SETS
+# those two bounds, rather than a third independent test.
+MIMAG_BANDS = {
+    'HQ': (90.0, 5.0),
+    'MQ': (50.0, 10.0),
+}
+
+# Ranks that may be filtered on, named exactly as mag_summary.tsv names them.
+TAXONOMY_RANKS = ('Domain', 'Phylum', 'Class', 'Order', 'Family', 'Genus',
+                  'Species')
+
+FILTER_KEYS = ('min_completeness', 'max_contamination', 'mimag_quality',
+               'gunc_pass', 'taxonomy',
+               # Written by resolve_filters; listed so resolving twice is a
+               # no-op rather than an unknown-key error.
+               '_mimag_quality')
+
+
+def _strip_rank_prefix(value):
+    """in : a taxon name; out: it without a GTDB rank prefix
+
+    GTDB writes g__Name; mag_summary's rank columns are usually bare.
+    Comparing both ways means a config entry works either way round."""
+    value = value.strip()
+    if len(value) > 3 and value[1:3] == '__':
+        return value[3:]
+    return value
+
+
+def resolve_filters(filters):
+    """in : the config['strain']['mag_filters'] dict
+       out: a dict with mimag_quality translated into numeric bounds
+
+    mimag_quality lists one or more MIMAG bands, and a MAG passes if it is in
+    ANY of them: 'HQ,MQ' means HQ or MQ. Because the bands are nested regions
+    of the same two axes, their union is just the loosest bound on each axis.
+
+    Setting mimag_quality together with min_completeness or max_contamination
+    is an ERROR, not a merge. They describe the same two numbers, so a config
+    carrying both says the same thing twice and invites the two halves to
+    drift apart; whichever lost would do so silently.
+
+    LQ is rejected: it is the leftover region (completeness < 50 OR
+    contamination >= 10), which is not expressible as a single pair of bounds,
+    and a MAG in it is not a usable mapping reference anyway."""
+    filters = dict(filters or {})
+    unknown = [k for k in filters if k not in FILTER_KEYS]
+    if unknown:
+        raise StrainTableError(
+            'unknown mag_filters key(s): %s. Known keys: %s'
+            % (', '.join(sorted(unknown)), ', '.join(FILTER_KEYS)))
+
+    quality = filters.pop('mimag_quality', None)
+    if quality:
+        clashing = [k for k in ('min_completeness', 'max_contamination')
+                    if filters.get(k) is not None]
+        if clashing:
+            raise StrainTableError(
+                'mag_filters sets mimag_quality (%s) and also %s. '
+                'mimag_quality IS a completeness and contamination setting '
+                '(HQ = >=90 and <5, MQ = >=50 and <10), so use one or the '
+                'other, not both.' % (quality, ' and '.join(clashing)))
+        bands = [b.strip().upper() for b in str(quality).split(',') if b.strip()]
+        bad = [b for b in bands if b not in MIMAG_BANDS]
+        if bad:
+            raise StrainTableError(
+                'mag_filters mimag_quality has %s; allowed values are %s. LQ '
+                'is not allowed: it is the leftover region (completeness < 50 '
+                'OR contamination >= 10), which is not a single pair of '
+                'bounds.' % (', '.join(bad), ', '.join(sorted(MIMAG_BANDS))))
+        # The union of nested bands is the loosest bound on each axis.
+        filters['min_completeness'] = min(MIMAG_BANDS[b][0] for b in bands)
+        filters['max_contamination'] = max(MIMAG_BANDS[b][1] for b in bands)
+        filters['_mimag_quality'] = ','.join(bands)
+
+    taxonomy = filters.get('taxonomy') or {}
+    if taxonomy:
+        if not isinstance(taxonomy, dict):
+            raise StrainTableError(
+                'mag_filters taxonomy must map a rank to a list of names, '
+                'e.g. {Genus: [<GenusA>]}; got %r' % (taxonomy,))
+        bad = [r for r in taxonomy if r not in TAXONOMY_RANKS]
+        if bad:
+            raise StrainTableError(
+                'mag_filters taxonomy has rank(s) %s; allowed ranks are %s'
+                % (', '.join(sorted(bad)), ', '.join(TAXONOMY_RANKS)))
+        for rank, names in taxonomy.items():
+            if isinstance(names, str):
+                names = [names]
+            if not names:
+                raise StrainTableError(
+                    'mag_filters taxonomy rank %s has no names' % rank)
+            taxonomy[rank] = [_strip_rank_prefix(n).lower() for n in names]
+        filters['taxonomy'] = taxonomy
+    return filters
+
+
 def _passes(mag, filters):
-    """in : a mag_summary row and the config filter dict
+    """in : a mag_summary row and a RESOLVED filter dict (resolve_filters)
        out: True if the MAG is kept
 
     Unset filters do not filter. A MAG whose value cannot be read as a number
-    is NOT silently kept: it fails the filter, and count_excluded reports it."""
+    is NOT silently kept: it fails the filter, and the caller counts it.
+
+    Within a taxonomic rank the names are an OR; across ranks they are an AND,
+    and a MAG with no classification at a filtered rank fails rather than
+    passing by default."""
     for col, bound, op in (('Completeness', 'min_completeness', 'ge'),
                            ('Contamination', 'max_contamination', 'le')):
         want = filters.get(bound)
@@ -191,15 +294,22 @@ def _passes(mag, filters):
             return False
         if op == 'ge' and value < float(want):
             return False
-        if op == 'le' and value > float(want):
-            return False
-    quality = filters.get('mimag_quality')
-    if quality:
-        allowed = [q.strip() for q in str(quality).split(',') if q.strip()]
-        if mag.get('MIMAG_Quality', '') not in allowed:
-            return False
+        # MIMAG's contamination bounds are strict (< 5, < 10), so an explicit
+        # max_contamination is inclusive but a band's is not.
+        if op == 'le':
+            if filters.get('_mimag_quality'):
+                if value >= float(want):
+                    return False
+            elif value > float(want):
+                return False
     if filters.get('gunc_pass'):
         if mag.get('GUNC_Pass', '').strip().lower() != 'true':
+            return False
+    for rank, names in (filters.get('taxonomy') or {}).items():
+        value = _strip_rank_prefix(mag.get(rank, '')).lower()
+        if not value or value in ('na', 'none', 'unclassified'):
+            return False
+        if value not in names:
             return False
     return True
 
@@ -216,6 +326,7 @@ def select_mag_records(rows, filters):
     same record.
 
     Rows with an empty MAG_Assembler contribute reads only."""
+    filters = resolve_filters(filters)
     records = []
     staged = {}
     stats = {'rows_with_mags': 0, 'mags_considered': 0, 'mags_kept': 0,
@@ -307,32 +418,41 @@ def write_genome_info(path, records):
 
 def plan_links(rows, outdir, filters):
     """in : strain table rows for ONE set, the set's staging directory, filters
-       out: (links, stats) where links is a list of (link path, target path)
+       out: (actions, stats); actions is a list of (dest, source, how) with
+            how either 'link' or 'copy'
 
-    Plans every symlink for one set: reads under <outdir>/reads/ and MAGs under
-    <outdir>/mags/. Missing sources are collected in stats rather than raised,
-    so one report can name all of them instead of stopping at the first."""
-    links = []
+    Reads are SYMLINKED and MAG FASTAs are COPIED, because of how each is read.
+    A read file is streamed once, sequentially, so a symlink to it costs
+    nothing and the reads are the hundreds of gigabytes not worth duplicating.
+    MAG FASTAs are read repeatedly and concurrently by dRep's all-pairs
+    comparisons, and doing that through symlinks that resolve onto network
+    storage has silently stalled dRep in practice: CPU time flat while the
+    wall clock climbs, so it looks like a running job doing almost no work.
+    Materializing the genomes locally removes it. MAG FASTAs are a few GB.
+
+    Missing sources are collected in stats rather than raised, so one report
+    can name all of them instead of stopping at the first."""
+    actions = []
     stats = {'samples': len(rows), 'read_files': 0, 'missing_files': []}
     for row in rows:
         for label, path in read_paths(row):
             suffix = 'ont.fastq.gz' if label == 'ont' else '%s.fastq.gz' % label
-            link = os.path.join(outdir, 'reads',
+            dest = os.path.join(outdir, 'reads',
                                 '%s.%s' % (row['Sample'], suffix))
-            links.append((link, path))
+            actions.append((dest, path, 'link'))
             stats['read_files'] += 1
             if not os.path.exists(path):
                 stats['missing_files'].append(path)
     mag_links, mag_stats = select_mags(rows, filters)
     for name, source in mag_links:
-        links.append((os.path.join(outdir, 'mags', name), source))
+        actions.append((os.path.join(outdir, 'mags', name), source, 'copy'))
     stats['missing_files'].extend(mag_stats.pop('missing_files'))
     stats.update(mag_stats)
-    return links, stats
+    return actions, stats
 
 
 def write_manifest(path, rows, links, stats, table_path, filters):
-    """in : output path, the set's rows, planned links, stats, provenance
+    """in : output path, the set's rows, planned actions, stats, provenance
        out: None; writes the manifest and a params block beside it
 
     The manifest lists every staged file and the absolute path it points at,
@@ -349,6 +469,6 @@ def write_manifest(path, rows, links, stats, table_path, filters):
                     stats.get('mags_filtered_out', 0)))
         fh.write('# rows contributing MAGs: %d of %d\n'
                  % (stats.get('rows_with_mags', 0), stats['samples']))
-        fh.write('Staged_Path\tSource_Path\n')
-        for link, target in links:
-            fh.write('%s\t%s\n' % (link, target))
+        fh.write('Staged_Path\tSource_Path\tHow\n')
+        for dest, source, how in links:
+            fh.write('%s\t%s\t%s\n' % (dest, source, how))

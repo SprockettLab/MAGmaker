@@ -13,11 +13,17 @@ A strain analysis may draw on several runs at once, and which runs belong togeth
 So the track lives in its own entry point, `Snakefile-strain`, with no default target.
 Nothing in `Snakefile`, `Snakefile-bin` or `run_magmaker.sh` can reach it, which `resources/test/test_strain_stage.py` checks.
 
-## Why staging by symlink
+## Why staging, and why reads are linked but MAGs are copied
 
 Every path inside a MAGmaker run is relative to that run's directory, and a set may span runs on different filesystems.
-Linking the chosen inputs into one directory lets downstream rules use relative paths again, and costs no disk.
-The manifest records the absolute source of every link, so a set can be audited later even if a source run has moved.
+Gathering the chosen inputs into one directory lets downstream rules use relative paths again.
+The manifest records the absolute source of every entry and whether it was linked or copied, so a set can be audited later even if a source run has moved.
+
+**Reads are symlinked.** A read file is streamed once, sequentially, by the aligner, so a symlink costs nothing, and the reads are the hundreds of gigabytes not worth duplicating.
+
+**MAG FASTAs are copied.** dRep reads them repeatedly and concurrently for its all-pairs comparisons, and doing that through symlinks that resolve onto network storage has silently stalled dRep in practice: CPU time stays flat while the wall clock climbs, so it looks like a running job doing almost no work.
+Materializing the genomes locally removes it.
+MAG FASTAs are a few GB, so the copy is cheap.
 
 ## The strain table
 
@@ -48,9 +54,9 @@ Example:
 
 ```
 Set	Sample	Run	Run_Dir	Run_Sample	Platform	MAG_Assembler	Subject	Group	Time	Replicate
-vervet_bfrag	infant_d7	sprockett_mh	/scratch/.../MAGmaker_runs/WF18_Sprockett_2026	v2980_Infant_Day7	illumina	megahit	v2980	infant	Day7	1
-vervet_bfrag	infant_d90	sprockett_mh	/scratch/.../MAGmaker_runs/WF18_Sprockett_2026	v2980_Infant_Day90	illumina	megahit	v2980	infant	Day90	1
-vervet_bfrag	infant_lr	sprockett_mh	/scratch/.../MAGmaker_runs/WF18_Sprockett_2026	v2980	ont	flye	v2980	infant	Day7	1
+vervet_bfrag	infant_d7	sprockett_mh	/abs/path/MAGmaker_runs/<run>	v2980_Infant_Day7	illumina	megahit	v2980	infant	Day7	1
+vervet_bfrag	infant_d90	sprockett_mh	/abs/path/MAGmaker_runs/<run>	v2980_Infant_Day90	illumina	megahit	v2980	infant	Day90	1
+vervet_bfrag	infant_lr	sprockett_mh	/abs/path/MAGmaker_runs/<run>	v2980	ont	flye	v2980	infant	Day7	1
 ```
 
 ## Which MAGs a row contributes
@@ -65,14 +71,60 @@ strain:
   table: /abs/path/strain.tsv
   outdir: output/strain
   mag_filters:
-    min_completeness: 50
-    max_contamination: 10
     mimag_quality: 'HQ,MQ'
     gunc_pass: true
+    taxonomy:
+      Genus: ['<GenusA>', '<GenusB>']
 ```
 
 An empty `mag_filters` takes every MAG of the matched sample and assembler.
 A MAG whose `Completeness` or `Contamination` cannot be read as a number fails the filter rather than being kept, and is counted as filtered out.
+An unknown key is rejected, so a typo like `min_complete` stops the run instead of quietly filtering nothing.
+
+### `mimag_quality` is shorthand, not a third test
+
+MAGmaker's `MIMAG_Quality` column is derived from completeness and contamination alone (`make_mag_summary.py`): `HQ` is completeness >= 90 with contamination < 5, `MQ` is >= 50 with < 10, everything else `LQ`.
+So `mimag_quality` **sets** those two bounds rather than testing a separate column.
+
+Several bands are an OR: `'HQ,MQ'` means HQ or MQ, which resolves to >= 50 and < 10.
+
+| Config | Resolves to |
+|---|---|
+| `mimag_quality: 'HQ'` | completeness >= 90, contamination < 5 |
+| `mimag_quality: 'MQ'` | >= 50, < 10 |
+| `mimag_quality: 'HQ,MQ'` | >= 50, < 10 |
+
+**Setting `mimag_quality` together with `min_completeness` or `max_contamination` is an error, not a merge.**
+They are the same two numbers, so a config carrying both states them twice and invites the halves to drift apart, and whichever lost would do so silently.
+
+`LQ` is rejected: it is the leftover region (completeness < 50 **or** contamination >= 10), which is not expressible as a single pair of bounds, and a MAG in it is not a usable mapping reference anyway.
+
+### `taxonomy`, off by default
+
+Maps a `mag_summary.tsv` rank to the names to keep.
+Ranks: `Domain`, `Phylum`, `Class`, `Order`, `Family`, `Genus`, `Species`.
+A GTDB rank prefix (`g__<Name>`) and a bare name both work, and matching ignores case.
+
+- Names within a rank are an **OR**.
+- Ranks are an **AND**.
+- A MAG with no classification at a filtered rank is **dropped**, not kept by default.
+
+Scoping a set to one clade is what makes a small, fast reference possible instead of mapping every sample against every MAG in a cohort.
+
+### Using an existing conda env
+
+`strain.envs` optionally names conda env **prefixes** to use instead of this repo's own env files.
+An empty value means the repo's conda env, as every other rule uses.
+
+```yaml
+strain:
+  envs:
+    drep: /path/to/envs/drep
+```
+
+Point a tool here when a known-good install already exists elsewhere.
+dRep's dependencies do not all resolve to a working combination, and a multi-hour job is a poor place to find that out.
+The prefix is prepended to `PATH` inside the rule, so it wins over the conda env, and `derep_params.txt` records which env and which `dRep` binary ran.
 
 ## Running it
 
@@ -98,8 +150,8 @@ output/strain/<Set>/
   reads/<Sample>.R1.fastq.gz     symlink
   reads/<Sample>.R2.fastq.gz     symlink, paired rows only
   reads/<Sample>.ont.fastq.gz    symlink, ont rows
-  mags/<Run>__<MAG_ID>.fa        symlink, one per selected MAG
-  manifest.tsv                   every staged path and its absolute source
+  mags/<Run>__<MAG_ID>.fa        copy, one per selected MAG
+  manifest.tsv                   every staged path, its source, and link/copy
   .staged
 output/logs/strain/stage_strain_set/<Set>.log
 ```
@@ -166,18 +218,21 @@ A set where `mag_filters` leave no MAGs fails rather than dereplicating nothing.
 The strain table path and `mag_filters` are declared as rule `params`, so changing either re-stages the set and rebuilds the reference.
 Read from a global instead, they would be invisible to Snakemake and a set staged under one set of filters would silently be reused under another.
 
-`reads/` and `mags/` are emptied before linking, so what is staged is exactly what the current table and filters select.
-Only symlinks are ever removed; anything else found there stops the stage and is named, so a mistaken `outdir` cannot delete real data.
+`reads/` and `mags/` are emptied first, so what is staged is exactly what the current table and filters select.
+Only what this stage creates is removed: symlinks, and the `.fa` copies it wrote into `mags/`.
+Anything else found there stops the stage and is named, so a mistaken `outdir` cannot delete data that is not ours.
 
 ## Not here yet
 
 Mapping and the per-position profiles build on the dereplicated reference and are not implemented.
 The intended shape, for reference:
 
-- build one combined FASTA from `derep/dereplicated_genomes/` with headers `<MAG_ID>.fa_<contig_ID>`, a Prodigal nucleotide file and a contig-to-MAG TSV, which is AlleleFlux's input format, and derive inStrain's scaffold-to-bin file from the same mapping
-- map each sample in `reads/` to the reference, keeping sorted, indexed BAMs; the per-sample pipeline's own BAMs are `temp()` and do not survive
-- run `inStrain profile` and AlleleFlux's profile step
+- concatenate `derep/dereplicated_genomes/` into one combined reference (the "MegaMAG"), rewriting every contig header as `<MAG_ID>.fa_<contig_ID>` and building the scaffold-to-bin file in the same pass
+- map each sample in `reads/` to it with bowtie2, keeping sorted, indexed BAMs; the per-sample pipeline's own BAMs are `temp()` and do not survive
+- `inStrain profile`, then `inStrain compare`
 
-Only AlleleFlux's profile step is wanted, not its full workflow: its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not.
+The header must be rewritten, not kept: assembler contig names such as megahit's `k141_75164` are unique only within one sample's own assembly, so a naive concatenation produces duplicate SAM headers and every mapping job fails identically.
+That has been a real, hit failure before.
+The `<MAG_ID>.fa_<contig_ID>` form is AlleleFlux's required layout and is harmless to inStrain, which takes genome membership from the scaffold-to-bin file, so using it here keeps an AlleleFlux profile possible later without remapping.
 
 Only AlleleFlux's profile step is wanted, not its full workflow: its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not.

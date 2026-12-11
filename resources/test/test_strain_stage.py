@@ -103,14 +103,39 @@ def main():
                   + 'staged names: reads %s, mags %s' % (reads, mags))
             failures += 0 if ok else 1
 
-            all_links = [os.path.join(base, d, f) for d in ('reads', 'mags')
-                         for f in os.listdir(os.path.join(base, d))]
-            ok = all(os.path.islink(p) for p in all_links) and \
-                all(os.path.exists(os.path.realpath(p)) for p in all_links)
+            # Reads are symlinks (streamed once); MAG FASTAs are real copies,
+            # because dRep reads them repeatedly and concurrently and doing
+            # that through symlinks onto network storage has stalled it.
+            read_paths = [os.path.join(base, 'reads', f)
+                          for f in os.listdir(os.path.join(base, 'reads'))]
+            mag_paths = [os.path.join(base, 'mags', f)
+                         for f in os.listdir(os.path.join(base, 'mags'))]
+            ok = (read_paths and all(os.path.islink(p) for p in read_paths)
+                  and all(os.path.exists(os.path.realpath(p))
+                          for p in read_paths))
             print(('PASS  ' if ok else 'FAIL  ')
-                  + 'every staged path is a symlink that resolves (%d)'
-                    % len(all_links))
+                  + 'every staged read is a symlink that resolves (%d)'
+                    % len(read_paths))
             failures += 0 if ok else 1
+
+            ok = (mag_paths and not any(os.path.islink(p) for p in mag_paths)
+                  and all(os.path.isfile(p) and os.path.getsize(p) > 0
+                          for p in mag_paths))
+            print(('PASS  ' if ok else 'FAIL  ')
+                  + 'every staged MAG is a real copy with content (%d)'
+                    % len(mag_paths))
+            failures += 0 if ok else 1
+
+            # Re-staging must replace the copies, not refuse them.
+            code2, out2 = snakemake(
+                work, ['stage_strain_all', '--forcerun', 'stage_strain_set'],
+                cfg)
+            ok = code2 == 0
+            print(('PASS  ' if ok else 'FAIL  ')
+                  + 're-staging replaces the MAG copies it made')
+            failures += 0 if ok else 1
+            if not ok:
+                print(out2[-2000:])
 
             with open(manifest) as fh:
                 text = fh.read()
@@ -118,10 +143,12 @@ def main():
                     if ln and not ln.startswith('#')
                     and not ln.startswith('Staged_Path')]
             ok = (len(body) == 8 and run_a in text and run_b in text
-                  and 'MAGs: 4 considered, 3 staged, 1 filtered out' in text)
+                  and 'MAGs: 4 considered, 3 staged, 1 filtered out' in text
+                  and text.count('\tlink\n') == 5
+                  and text.count('\tcopy\n') == 3)
             print(('PASS  ' if ok else 'FAIL  ')
-                  + 'manifest lists 8 links and the filter counts (%d rows)'
-                    % len(body))
+                  + 'manifest lists 8 entries, 5 linked and 3 copied, with '
+                    'the filter counts (%d rows)' % len(body))
             failures += 0 if ok else 1
 
         # A missing source must fail the stage. Removing R2 of a row declared

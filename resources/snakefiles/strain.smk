@@ -13,6 +13,7 @@
 # not here yet.
 
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.join(workflow.basedir, 'resources/scripts'))
@@ -21,7 +22,11 @@ import strain_table
 strain_config = config.get('strain', {}) or {}
 strain_table_fp = strain_config.get('table', '')
 strain_outdir = strain_config.get('outdir', 'output/strain')
-strain_filters = strain_config.get('mag_filters', {}) or {}
+# Resolved at parse time, so a config that sets both mimag_quality and
+# min_completeness fails before any job is submitted, and so every rule's
+# params and body see the same numbers.
+strain_filters = strain_table.resolve_filters(
+    strain_config.get('mag_filters', {}) or {})
 
 if not strain_table_fp:
     raise WorkflowError(
@@ -42,10 +47,15 @@ rule stage_strain_set:
     Links one set's host-filtered reads and selected MAGs into its own
     directory, and writes a manifest naming every source path.
 
-    Symlinks, not copies: the reads and MAGs of a set can be hundreds of GB,
-    and a set exists to be analyzed, not to be a second copy of the data. The
-    manifest records absolute sources so the set can be audited later even if
-    a source run has moved.
+    Reads are symlinked; MAG FASTAs are copied. A read file is streamed once,
+    sequentially, so a symlink costs nothing and the reads are the hundreds of
+    gigabytes not worth duplicating. MAG FASTAs are read repeatedly and
+    concurrently by dRep's all-pairs comparisons, and doing that through
+    symlinks onto network storage has silently stalled dRep in practice: CPU
+    time flat while the wall clock climbs. Copying them removes it, and they
+    are only a few GB. The manifest records each absolute source and whether
+    it was linked or copied, so the set can be audited later even if a source
+    run has moved.
 
     Validation that can fail: the rule refuses to finish if any source file is
     missing, naming every one of them rather than the first. A set staged from
@@ -57,10 +67,10 @@ rule stage_strain_set:
     invisible to Snakemake, and a set staged under one set of filters would
     silently be reused under another.
 
-    reads/ and mags/ are emptied before linking, so what is staged is exactly
-    what the current table and filters select. Without that, a MAG selected by
-    an earlier, looser filter would stay behind and be dereplicated and mapped
-    as though it had been chosen.
+    reads/ and mags/ are emptied first, so what is staged is exactly what the
+    current table and filters select. Without that, a MAG selected by an
+    earlier, looser filter would stay behind and be dereplicated and mapped as
+    though it had been chosen.
     """
     output:
         manifest = os.path.join(strain_outdir, '{strain_set}', 'manifest.tsv'),
@@ -74,8 +84,8 @@ rule stage_strain_set:
         os.path.join('output/logs/strain/stage_strain_set/{strain_set}.log')
     run:
         rows = rows_for_set(wildcards.strain_set)
-        links, stats = strain_table.plan_links(rows, params.outdir,
-                                               strain_filters)
+        actions, stats = strain_table.plan_links(rows, params.outdir,
+                                                 strain_filters)
         with open(log[0], 'w') as fh:
             fh.write('set: %s\n' % wildcards.strain_set)
             fh.write('table: %s\n' % os.path.abspath(strain_table_fp))
@@ -98,24 +108,31 @@ rule stage_strain_set:
                 'first is %s' % (wildcards.strain_set,
                                  len(stats['missing_files']), log[0],
                                  stats['missing_files'][0]))
+        # Clears only what this stage creates: symlinks, and the .fa copies
+        # it writes into mags/. Anything else stops the stage and is named,
+        # so a mistaken outdir cannot delete data that is not ours.
         for sub in ('reads', 'mags'):
             sub_dir = os.path.join(params.outdir, sub)
-            # Only ever removes symlinks, so a mistaken outdir cannot delete
-            # real data. Anything else found there is left alone and named.
             if os.path.isdir(sub_dir):
                 for entry in sorted(os.listdir(sub_dir)):
                     path = os.path.join(sub_dir, entry)
                     if os.path.islink(path):
                         os.remove(path)
+                    elif sub == 'mags' and os.path.isfile(path) and \
+                            entry.endswith('.fa'):
+                        os.remove(path)
                     else:
                         raise WorkflowError(
-                            'set %s: %s is not a symlink. This stage only '
-                            'manages symlinks; move it aside and re-run.'
-                            % (wildcards.strain_set, path))
+                            'set %s: %s is not something this stage created '
+                            '(a symlink, or a .fa under mags/). Move it aside '
+                            'and re-run.' % (wildcards.strain_set, path))
             os.makedirs(sub_dir, exist_ok=True)
-        for link, target in links:
-            os.symlink(os.path.abspath(target), link)
-        strain_table.write_manifest(output.manifest, rows, links, stats,
+        for dest, source, how in actions:
+            if how == 'copy':
+                shutil.copyfile(source, dest)
+            else:
+                os.symlink(os.path.abspath(source), dest)
+        strain_table.write_manifest(output.manifest, rows, actions, stats,
                                     strain_table_fp, strain_filters)
 
 
@@ -127,6 +144,7 @@ rule stage_strain_all:
 
 
 derep_config = strain_config.get('derep', {}) or {}
+strain_envs = strain_config.get('envs', {}) or {}
 
 
 # Local copies of common.smk's escalation helpers, with the same semantics:
@@ -244,7 +262,8 @@ rule dereplicate_strain_set:
         min_length = derep_config.get('min_length', 50000),
         completeness = derep_config.get('completeness', 0),
         contamination = derep_config.get('contamination', 100),
-        extra = derep_config.get('extra', '')
+        extra = derep_config.get('extra', ''),
+        env_prefix = strain_envs.get('drep', '') or ''
     threads:
         config.get('threads', {}).get('drep', 16)
     retries:
@@ -262,6 +281,14 @@ rule dereplicate_strain_set:
         'output/benchmarks/strain/dereplicate_strain_set/{strain_set}.txt'
     shell:
         """
+        # An explicit env prefix wins over the conda env: see strain.envs in
+        # config.yaml for why dRep in particular gets one.
+        PREFIX_SHOWN="(none; this repo's conda env)"
+        if [ -n "{params.env_prefix}" ]; then
+            export PATH="{params.env_prefix}/bin:$PATH"
+            PREFIX_SHOWN="{params.env_prefix}"
+        fi
+
         # dRep refuses to reuse a work directory from a failed run, and its
         # retries would otherwise all fail on the leftover state.
         rm -rf {params.workdir}
@@ -299,6 +326,8 @@ rule dereplicate_strain_set:
           echo "extra: {params.extra}"
           echo "threads: {threads}"
           echo "quality source: each run's mag_summary.tsv via genomeInfo.csv; dRep did not run CheckM"
+          echo "env prefix: ${{PREFIX_SHOWN}}"
+          echo "dRep path: $(command -v dRep)"
         }} > {output.params_txt}
         """
 
