@@ -222,17 +222,82 @@ Read from a global instead, they would be invisible to Snakemake and a set stage
 Only what this stage creates is removed: symlinks, and the `.fa` copies it wrote into `mags/`.
 Anything else found there stops the stage and is named, so a mistaken `outdir` cannot delete data that is not ours.
 
+## MegaMAG, mapping and inStrain
+
+```bash
+snakemake --snakefile Snakefile-strain strain_all \
+    --configfile resources/config/config.yaml \
+    --config strain='{"table": "/abs/path/strain.tsv"}' \
+    --cores 16
+```
+
+`strain_all` runs the whole chain for every set: stage, dereplicate, build the MegaMAG, map, profile, compare.
+
+### MegaMAG
+
+`build_megamag` concatenates `derep/dereplicated_genomes/` into one reference and writes the scaffold-to-bin file in the same pass.
+
+**Every contig header is rewritten to `<genome file name>_<contig name>`**, giving the `<MAG_ID>.fa_<contig_ID>` form.
+It cannot be kept as it was: assembler contig names such as MEGAHIT's `k141_75164` are unique only within one sample's own assembly, so concatenating genomes from different samples yields duplicate names, which makes a duplicate SAM header and fails every mapping job identically.
+That has been a real, hit failure before, so the rule checks for duplicate scaffolds and refuses rather than trusting the rewrite to have worked.
+
+The `<MAG_ID>.fa_<contig_ID>` form is AlleleFlux's required layout and is harmless to inStrain, which takes genome membership from the scaffold-to-bin file rather than from the names, so using it keeps an AlleleFlux profile possible later without remapping.
+
+`megamag_report.txt` records the genome, scaffold and base counts.
+
+### Index and mapping
+
+`bowtie2_index_megamag` tracks a sentinel (`megamag.bowtie2_build.done`) rather than fixed `.bt2` files.
+bowtie2-build writes small-index `.bt2` files below about 4 Gbp and large-index `.bt2l` files above it, and a cohort's MegaMAG can land either side; `bowtie2 -x` detects the layout at align time.
+Same reasoning as the host index in `host_index_prebuilt.smk`.
+
+`map_strain_sample` maps one sample and keeps a sorted, indexed BAM.
+These BAMs are **not** `temp()`, unlike the per-sample pipeline's: inStrain reads them, and a second analysis of the same set should not have to remap.
+They are the large output of this track.
+
+It depends on the set's `.staged` sentinel rather than on the staged read files, because those are symlinks created as a side effect and not declared outputs; the staging rule refuses to finish while any source is missing, and the shell re-checks at run time since a set can be staged long before it is mapped.
+
+**The strain track is short-read only.**
+bowtie2 cannot align ONT reads, and popANI on reads with ONT's error rate would not mean what the threshold assumes.
+An `ont` row is therefore excluded from mapping and named in the set's `compare_inputs.txt`; asking to map one directly fails and says to use that animal's `illumina` row instead.
+
+### inStrain
+
+`instrain_profile` runs one job per mapped sample with `--database_mode --skip_plot_generation`.
+`--database_mode` is what makes per-genome information exist in the profile at all, which `compare` then needs.
+Its output is a directory tracked by a sentinel: inStrain writes a tree whose file set depends on the data, so declaring the files would make a legitimately sparse profile look like a failed job.
+
+`instrain_compare` runs one job per set.
+**inStrain compare fails outright the moment one input profile lacks genome-level information**, and a sample with essentially no coverage against the MegaMAG never produces that file.
+So the usable profiles are selected at run time rather than assumed.
+
+`compare_inputs.txt` accounts for every sample in the table, under one of three headings: compared, excluded as long-read, or excluded for having no genome-level profile info.
+A sample missing from an analysis has to be visible in that analysis's own output, not merely absent.
+If fewer than two profiles are usable the rule fails, since a pairwise comparison needs two.
+
+Outputs, per set:
+
+```
+output/strain/<Set>/megamag/megamag.fna
+output/strain/<Set>/megamag/megamag.stb
+output/strain/<Set>/megamag/megamag_report.txt
+output/strain/<Set>/mapping/<Sample>.sorted.bam{,.bai}
+output/strain/<Set>/profiles/<Sample>/
+output/strain/<Set>/compare/
+output/strain/<Set>/compare_inputs.txt
+```
+
+The field convention for "same strain" is popANI >= 99.999%, applied to `compare`'s output; this track computes the comparison and does not threshold it.
+
+### Settings
+
+`strain.map.bowtie2_extra`, `strain.map.bowtie2_build_extra`, `strain.instrain.profile_extra` and `strain.instrain.compare_extra` are passed through verbatim.
+Threads: `strain_bowtie2_build` 32, `strain_bowtie2` 16, `instrain_profile` 16, `instrain_compare` 32.
+Memory and runtime escalate on retry from 64 GB/480 min (index), 32 GB/480 min (map), 64 GB/720 min (profile) and 128 GB/1440 min (compare).
+
 ## Not here yet
 
-Mapping and the per-position profiles build on the dereplicated reference and are not implemented.
-The intended shape, for reference:
-
-- concatenate `derep/dereplicated_genomes/` into one combined reference (the "MegaMAG"), rewriting every contig header as `<MAG_ID>.fa_<contig_ID>` and building the scaffold-to-bin file in the same pass
-- map each sample in `reads/` to it with bowtie2, keeping sorted, indexed BAMs; the per-sample pipeline's own BAMs are `temp()` and do not survive
-- `inStrain profile`, then `inStrain compare`
-
-The header must be rewritten, not kept: assembler contig names such as megahit's `k141_75164` are unique only within one sample's own assembly, so a naive concatenation produces duplicate SAM headers and every mapping job fails identically.
-That has been a real, hit failure before.
-The `<MAG_ID>.fa_<contig_ID>` form is AlleleFlux's required layout and is harmless to inStrain, which takes genome membership from the scaffold-to-bin file, so using it here keeps an AlleleFlux profile possible later without remapping.
+An AlleleFlux profile step.
+Its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not, and the MegaMAG already carries the header form it needs, so it can be added without remapping.
 
 Only AlleleFlux's profile step is wanted, not its full workflow: its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not.
