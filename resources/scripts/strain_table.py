@@ -204,18 +204,19 @@ def _passes(mag, filters):
     return True
 
 
-def select_mags(rows, filters):
+def select_mag_records(rows, filters):
     """in : strain table rows for ONE set, and the config filter dict
-       out: (links, stats) where links is a list of
-            (staged_name, absolute source path) and stats records the counts
+       out: (records, stats) where records is a list of
+            (staged_name, absolute source path, mag_summary row dict)
 
     MAGs come from each run's mag_summary.tsv, matched on Sample_ID and
     Assembler, and located by its Original_Path column. Reading the summary
     rather than listing a bin directory means the quality columns used to
-    filter and the files staged come from the same record.
+    filter, the quality handed to dRep, and the files staged all come from the
+    same record.
 
     Rows with an empty MAG_Assembler contribute reads only."""
-    links = []
+    records = []
     staged = {}
     stats = {'rows_with_mags': 0, 'mags_considered': 0, 'mags_kept': 0,
              'mags_filtered_out': 0, 'missing_files': []}
@@ -252,9 +253,56 @@ def select_mags(rows, filters):
             staged[name] = source
             if not os.path.exists(source):
                 stats['missing_files'].append(source)
-            links.append((name + '.fa', source))
+            records.append((name + '.fa', source, mag))
             stats['mags_kept'] += 1
-    return links, stats
+    return records, stats
+
+
+def select_mags(rows, filters):
+    """in : strain table rows for ONE set, and the config filter dict
+       out: (links, stats); links is a list of (staged name, source path)"""
+    records, stats = select_mag_records(rows, filters)
+    return [(name, source) for name, source, _ in records], stats
+
+
+GENOME_INFO_COLUMNS = ('genome', 'completeness', 'contamination')
+
+
+def write_genome_info(path, records):
+    """in : output path and select_mag_records() records
+       out: the number of genomes written
+
+    dRep's --genomeInfo CSV. Its documented columns are genome, completeness
+    and contamination, and `genome` is the FILE NAME of the genome, not a path,
+    which is why the staged basename is written rather than the source path.
+
+    Supplying this is what keeps dRep from assessing quality itself: these
+    numbers are CheckM2's, from the run that produced each MAG, so one record
+    decides which MAGs are staged and what dRep scores them by.
+
+    A MAG whose completeness or contamination cannot be read as a number is an
+    error, not a default: dRep scores genomes by these values and picks a
+    cluster representative with them, so a silent 0 or 100 would quietly
+    change which genome represents a species."""
+    rows = []
+    for name, _, mag in records:
+        values = []
+        for column, source in (('completeness', 'Completeness'),
+                               ('contamination', 'Contamination')):
+            raw = mag.get(source, '')
+            try:
+                values.append(float(raw))
+            except ValueError:
+                raise StrainTableError(
+                    'MAG %s has %s %r in mag_summary.tsv, which is not a '
+                    'number. dRep scores genomes by it, so this cannot be '
+                    'defaulted.' % (name, source, raw))
+        rows.append((name, values[0], values[1]))
+    with open(path, 'w') as fh:
+        fh.write(','.join(GENOME_INFO_COLUMNS) + '\n')
+        for name, completeness, contamination in rows:
+            fh.write('%s,%s,%s\n' % (name, completeness, contamination))
+    return len(rows)
 
 
 def plan_links(rows, outdir, filters):

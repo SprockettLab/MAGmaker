@@ -113,14 +113,71 @@ A set staged from a half-finished run is the failure this prevents: a missing re
 
 The table itself is rejected, naming the line, for a missing column, a blank required value, an unknown `Platform`, a relative `Run_Dir`, a repeated `Set`/`Sample` pair, a sample and assembler absent from the run's `mag_summary.tsv`, a run with no `mag_summary.tsv`, or two runs sharing a `Run` label that would stage two different MAGs under one name.
 
+## Dereplication
+
+```bash
+snakemake --snakefile Snakefile-strain dereplicate_strain_all \
+    --configfile resources/config/config.yaml \
+    --config strain='{"table": "/abs/path/strain.tsv"}' \
+    --cores 16
+```
+
+A mapping reference holding several near-identical genomes splits a sample's reads between them, so every copy looks thinly covered and none is callable.
+Note that this is the opposite of the rule for a co-diversification scan, where collapsing genomes destroys the signal being measured.
+A mapping reference is a different object from a set of observations, so dereplicating one is a deliberate choice rather than an oversight.
+
+`strain_genome_info` writes dRep's `--genomeInfo` CSV (`genome`, `completeness`, `contamination`, with `genome` as the staged file name) from the same `mag_summary.tsv` records that chose which MAGs to stage.
+Supplying it is what keeps dRep from running CheckM: those numbers are CheckM2's, measured in the run that produced each MAG.
+One record therefore decides both which MAGs are staged and which genome wins its cluster, since dRep scores genomes by completeness and contamination.
+A MAG whose completeness or contamination is not a number is an error, not a default, because a silent 0 or 100 would quietly change which genome represents a species.
+
+`dereplicate_strain_set` then runs `dRep dereplicate`:
+
+| Setting | Flag | Default here | Note |
+|---|---|---|---|
+| `primary_ani` | `-pa` | 0.9 | dRep's default; mash prefilter |
+| `secondary_ani` | `-sa` | 0.95 | species-level representatives, as in dRep's own documented pre-inStrain workflow. Raise toward 0.98–0.99 to keep strains apart, which makes read stealing between them the problem instead |
+| `s_algorithm` | `--S_algorithm` | `fastANI` | dRep's default is `ANImf` (nucmer); fastANI is chosen because a set can hold thousands of MAGs. Use `ANImf` for a small set |
+| `cov_thresh` | `-nc` | 0.1 | dRep's default |
+| `min_length` | `-l` | 50000 | dRep's default; drops shorter genomes |
+| `completeness` | `-comp` | **0** | dRep's own filter, off |
+| `contamination` | `-con` | **100** | dRep's own filter, off |
+| `extra` | | empty | passed through verbatim |
+
+**dRep's own quality filters are off on purpose.** Its defaults (`-comp 75`, `-con 25`) would apply a second, different threshold in a second place, after `mag_filters` already chose what to stage, and a MAG could disappear between staging and the reference with nothing saying which filter dropped it.
+Quality is decided once, by `mag_filters`.
+
+Outputs, per set:
+
+```
+output/strain/<Set>/genomeInfo.csv
+output/strain/<Set>/derep_params.txt          parameters, both counts, dRep version
+output/strain/<Set>/derep/dereplicated_genomes/
+output/strain/<Set>/derep/data_tables/Cdb.csv  cluster membership
+output/strain/<Set>/derep/data_tables/Wdb.csv  cluster representatives
+```
+
+The work directory is removed before each attempt: dRep will not reuse one from a failed run, so a retry would otherwise fail on the leftover state.
+
+A set where `mag_filters` leave no MAGs fails rather than dereplicating nothing.
+
+## Staleness
+
+The strain table path and `mag_filters` are declared as rule `params`, so changing either re-stages the set and rebuilds the reference.
+Read from a global instead, they would be invisible to Snakemake and a set staged under one set of filters would silently be reused under another.
+
+`reads/` and `mags/` are emptied before linking, so what is staged is exactly what the current table and filters select.
+Only symlinks are ever removed; anything else found there stops the stage and is named, so a mistaken `outdir` cannot delete real data.
+
 ## Not here yet
 
-Dereplication, mapping and the per-position profiles build on this stage and are not implemented.
+Mapping and the per-position profiles build on the dereplicated reference and are not implemented.
 The intended shape, for reference:
 
-- dereplicate `mags/` into a non-redundant reference set
-- build one combined FASTA with headers `<MAG_ID>.fa_<contig_ID>`, a Prodigal nucleotide file and a contig-to-MAG TSV, which is AlleleFlux's input format, and derive inStrain's scaffold-to-bin file from the same mapping
+- build one combined FASTA from `derep/dereplicated_genomes/` with headers `<MAG_ID>.fa_<contig_ID>`, a Prodigal nucleotide file and a contig-to-MAG TSV, which is AlleleFlux's input format, and derive inStrain's scaffold-to-bin file from the same mapping
 - map each sample in `reads/` to the reference, keeping sorted, indexed BAMs; the per-sample pipeline's own BAMs are `temp()` and do not survive
 - run `inStrain profile` and AlleleFlux's profile step
+
+Only AlleleFlux's profile step is wanted, not its full workflow: its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not.
 
 Only AlleleFlux's profile step is wanted, not its full workflow: its per-position A/C/G/T counts distinguish a position identical to the reference from one with no coverage, which an inStrain SNV table does not.

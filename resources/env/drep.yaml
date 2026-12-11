@@ -1,0 +1,18 @@
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python>=3.9
+  # No upper pin: the project runs current releases and fixes blockers rather
+  # than downgrading. 3.4.2 is the first release this track was written
+  # against; raise the floor only with a reason.
+  - drep>=3.4.2
+  # dRep shells out to these. mash does the primary clustering; mummer
+  # provides nucmer for the ANImf/ANIn secondary algorithms; fastani is the
+  # fast alternative secondary algorithm.
+  - mash
+  - mummer
+  - fastani
+  # checkm2 is NOT here. The strain track always passes --genomeInfo, built
+  # from each run's mag_summary.tsv, so dRep never needs to assess quality
+  # itself: that work was already done in the run that produced the MAGs.
