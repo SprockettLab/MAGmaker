@@ -655,6 +655,9 @@ threads:
   megahit: 16
   spades: 8
   metaquast: 8
+  # Strain track (Snakefile-strain only): dRep's -p. Its primary clustering
+  # with mash and the secondary ANI comparisons both parallelise.
+  drep: 16
   # 3  profiling
   metaphlan: 8
   kraken2: 4
@@ -906,8 +909,68 @@ strain:
   # different thresholds on different rows. Empty means take every MAG of the
   # matched sample and assembler. A MAG whose value cannot be read as a number
   # fails the filter rather than being kept.
+  #
+  # mimag_quality is shorthand for the other two, not a third test:
+  # MAGmaker's MIMAG_Quality column is derived from completeness and
+  # contamination alone (HQ = >=90 and <5, MQ = >=50 and <10). Several bands
+  # are an OR, so 'HQ,MQ' means HQ or MQ, which resolves to >=50 and <10.
+  # Setting mimag_quality together with min_completeness or max_contamination
+  # is an ERROR rather than a merge: they are the same two numbers, so a
+  # config carrying both says it twice and lets the halves drift apart, and
+  # whichever lost would do so silently. LQ is not allowed, being the
+  # leftover region (completeness < 50 OR contamination >= 10) and not a
+  # usable mapping reference.
+  #
+  # taxonomy is OFF by default. It maps a mag_summary rank to the names to
+  # keep: names within a rank are an OR, ranks are an AND, and a MAG with no
+  # classification at a filtered rank is dropped rather than kept by default.
+  # Ranks: Domain, Phylum, Class, Order, Family, Genus, Species. A GTDB rank
+  # prefix (g__Name) and a bare name both work. Scoping a set to one clade is
+  # what makes a small, fast reference possible instead of mapping against
+  # every MAG in a cohort.
   mag_filters: {}
     # min_completeness: 50
     # max_contamination: 10
-    # mimag_quality: 'HQ,MQ'   # comma-separated MIMAG_Quality values to keep
+    # mimag_quality: 'HQ,MQ'   # OR of bands; not with the two above
     # gunc_pass: true          # keep only MAGs with GUNC_Pass true
+    # taxonomy:
+    #   Genus: ['<GenusA>', '<GenusB>']
+  # Dereplication of a set's staged MAGs into a mapping reference (dRep).
+  #
+  # Why dereplicate: a reference holding several near-identical genomes splits
+  # a sample's reads between them, so every copy looks thinly covered and none
+  # is callable. Note this is the OPPOSITE of the rule for a co-diversification
+  # scan, where collapsing genomes destroys the signal. A mapping reference is
+  # a different object from a set of observations; dereplicating one is a
+  # deliberate choice, not an oversight.
+  # Optional conda env PREFIXES to use instead of this repo's own env files.
+  # Empty means use the repo's conda envs, as every other rule does. Point a
+  # tool here when a known-good install already exists elsewhere: dRep's
+  # dependencies in particular do not all resolve to a working combination,
+  # and a multi-hour job is a poor place to find that out. A prefix given here
+  # is prepended to PATH inside the rule, so it wins over the conda env.
+  envs:
+    drep: ''
+  derep:
+    # dRep's -pa and -sa. 0.95 secondary ANI gives species-level
+    # representatives, which is what dRep's own documented workflow uses
+    # before mapping and profiling with inStrain. Lower it toward 0.98-0.99
+    # only to keep distinct strains apart as separate references, which makes
+    # read stealing between them the problem instead.
+    primary_ani: 0.9
+    secondary_ani: 0.95
+    # dRep's --S_algorithm. Its default is ANImf (nucmer); fastANI is chosen
+    # here because a set can hold thousands of MAGs. Switch to ANImf for a
+    # small set where the extra precision is worth the time.
+    s_algorithm: 'fastANI'
+    cov_thresh: 0.1        # -nc, minimum overlap in secondary comparisons
+    min_length: 50000      # -l, dRep's own default; drops shorter genomes
+    # dRep's own quality filters, OFF by default (its defaults are -comp 75,
+    # -con 25). Quality is already decided once by mag_filters above, when the
+    # set is staged. Leaving dRep's defaults on would apply a second, different
+    # threshold in a second place, and a MAG could disappear between staging
+    # and the reference with nothing saying which filter dropped it. Change
+    # these only to override that on purpose.
+    completeness: 0
+    contamination: 100
+    extra: ''              # any further dRep flags, passed through verbatim

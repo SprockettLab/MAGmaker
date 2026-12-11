@@ -26,7 +26,7 @@ import strain_table as st
 
 MAG_HEADER = ['MAG_ID', 'New_Name', 'Original_Name', 'Original_Path',
               'Sample_ID', 'Assembler', 'Completeness', 'Contamination',
-              'MIMAG_Quality', 'GUNC_Pass']
+              'MIMAG_Quality', 'GUNC_Pass', 'Genus', 'Species']
 
 TABLE_HEADER = ['Set', 'Sample', 'Run', 'Run_Dir', 'Run_Sample', 'Platform',
                 'MAG_Assembler', 'Subject', 'Group', 'Time', 'Replicate']
@@ -37,8 +37,9 @@ def make_run(root, name, samples, mags, platform='illumina', paired=True):
        out: the run directory
 
     mags entries are (mag_id, sample, assembler, completeness, contamination,
-    mimag, gunc_pass). Writes real (tiny) read and bin files so existence
-    checks have something to find."""
+    mimag, gunc_pass) and may carry two more fields (genus, species). Writes
+    real (tiny) read and bin files so existence checks have something to
+    find."""
     run = os.path.join(root, name)
     for sample in samples:
         if platform == 'ont':
@@ -55,7 +56,10 @@ def make_run(root, name, samples, mags, platform='illumina', paired=True):
     os.makedirs(qc, exist_ok=True)
     with open(os.path.join(qc, 'mag_summary.tsv'), 'w') as fh:
         fh.write('\t'.join(MAG_HEADER) + '\n')
-        for mag_id, sample, assembler, compl, contam, mimag, gunc in mags:
+        for entry in mags:
+            (mag_id, sample, assembler, compl, contam, mimag, gunc) = entry[:7]
+            genus, species = (list(entry[7:]) + ['Bacteroides',
+                                                 'Bacteroides fragilis'])[:2]
             rel = ('output/selected_bins/minimap2/Binette_Fastas/%s/%s.fa'
                    % (sample, mag_id))
             full = os.path.join(run, rel)
@@ -64,7 +68,7 @@ def make_run(root, name, samples, mags, platform='illumina', paired=True):
                 bf.write('>%s_c1\nACGT\n' % mag_id)
             fh.write('\t'.join([mag_id, mag_id + '__x', mag_id, rel, sample,
                                 assembler, str(compl), str(contam), mimag,
-                                gunc]) + '\n')
+                                gunc, genus, species]) + '\n')
     return run
 
 
@@ -108,7 +112,13 @@ def main():
                          [('MAG_0001', 's1', 'megahit', 99.0, 1.0, 'HQ', 'True'),
                           ('MAG_0002', 's1', 'megahit', 40.0, 2.0, 'LQ', 'True'),
                           ('MAG_0003', 's2', 'megahit', 95.0, 12.0, 'MQ', 'False'),
-                          ('MAG_0004', 's2', 'metaspades', 98.0, 1.0, 'HQ', 'True')])
+                          ('MAG_0004', 's2', 'metaspades', 98.0, 1.0, 'HQ',
+                           'True'),
+                          # MQ but not HQ, so 'HQ,MQ' differs from 'HQ'. Also
+                          # the only non-Bacteroides MAG, for the taxonomy
+                          # filter.
+                          ('MAG_0005', 's1', 'megahit', 70.0, 3.0, 'MQ', 'True',
+                           'Prevotella', 'Prevotella copri')])
         run_b = make_run(tmp, 'runB', ['t1'],
                          [('MAG_0001', 't1', 'flye', 97.0, 1.0, 'HQ', 'True')],
                          platform='ont')
@@ -133,16 +143,26 @@ def main():
         # No filters: every matched MAG is staged.
         setx = [r for r in rows if r['Set'] == 'SetX']
         links, stats = st.plan_links(setx, os.path.join(tmp, 'stage/SetX'), {})
-        reads = [l for l, _ in links if '/reads/' in l]
-        mags = sorted(os.path.basename(l) for l, _ in links if '/mags/' in l)
+        reads = [d for d, _, _ in links if '/reads/' in d]
+        mags = sorted(os.path.basename(d) for d, _, _ in links
+                      if '/mags/' in d)
         want_mags = ['A__MAG_0001.fa', 'A__MAG_0002.fa', 'A__MAG_0003.fa',
-                     'B__MAG_0001.fa']
+                     'A__MAG_0005.fa', 'B__MAG_0001.fa']
         ok = (len(reads) == 5 and mags == want_mags
               and stats['missing_files'] == []
-              and stats['mags_kept'] == 4 and stats['rows_with_mags'] == 3)
+              and stats['mags_kept'] == 5 and stats['rows_with_mags'] == 3)
         print(('PASS  ' if ok else 'FAIL  ')
-              + 'no filters: 5 read links (2 paired + 1 ont), 4 MAGs, '
+              + 'no filters: 5 read links (2 paired + 1 ont), 5 MAGs, '
                 '%d read links / mags %s' % (len(reads), mags))
+        failures += 0 if ok else 1
+
+        how = dict((os.path.basename(d), h) for d, _, h in links)
+        ok = (all(h == 'link' for name, h in how.items()
+                  if name.endswith('.fastq.gz'))
+              and all(h == 'copy' for name, h in how.items()
+                      if name.endswith('.fa')))
+        print(('PASS  ' if ok else 'FAIL  ')
+              + 'reads are linked and MAG FASTAs are copied')
         failures += 0 if ok else 1
 
         # Run labels keep same-named MAGs from different runs apart.
@@ -155,7 +175,7 @@ def main():
         sety = [r for r in rows if r['Set'] == 'SetY']
         links_y, stats_y = st.plan_links(sety, os.path.join(tmp, 'stage/SetY'), {})
         ok = (stats_y['rows_with_mags'] == 0 and stats_y.get('mags_kept', 0) == 0
-              and len([l for l, _ in links_y if '/reads/' in l]) == 2)
+              and len([d for d, _, _ in links_y if '/reads/' in d]) == 2)
         print(('PASS  ' if ok else 'FAIL  ')
               + 'empty MAG_Assembler contributes reads only')
         failures += 0 if ok else 1
@@ -163,13 +183,30 @@ def main():
         # Filters.
         for label, filters, want in (
                 ('min_completeness 50 drops the 40%% MAG',
-                 {'min_completeness': 50}, 3),
+                 {'min_completeness': 50}, 4),
                 ('max_contamination 10 drops the 12%% MAG',
-                 {'max_contamination': 10}, 3),
-                ('mimag_quality HQ keeps only HQ', {'mimag_quality': 'HQ'}, 2),
-                ('gunc_pass true drops the failing MAG', {'gunc_pass': True}, 3),
+                 {'max_contamination': 10}, 4),
+                ('mimag_quality HQ keeps only >=90 and <5',
+                 {'mimag_quality': 'HQ'}, 2),
+                ('mimag_quality HQ,MQ is an OR of both bands, so it also '
+                 'keeps the 70%%/3%% MAG', {'mimag_quality': 'HQ,MQ'}, 3),
+                ('taxonomy Genus Bacteroides drops the Prevotella MAG',
+                 {'taxonomy': {'Genus': ['Bacteroides']}}, 4),
+                ('taxonomy accepts a GTDB rank prefix',
+                 {'taxonomy': {'Genus': ['g__Bacteroides']}}, 4),
+                ('taxonomy Genus Prevotella keeps only that one',
+                 {'taxonomy': {'Genus': ['Prevotella']}}, 1),
+                ('taxonomy names within a rank are an OR',
+                 {'taxonomy': {'Genus': ['Bacteroides', 'Prevotella']}}, 5),
+                ('taxonomy ranks are an AND',
+                 {'taxonomy': {'Genus': ['Bacteroides'],
+                               'Species': ['Prevotella copri']}}, 0),
+                ('gunc_pass true drops the failing MAG', {'gunc_pass': True}, 4),
+                ('taxonomy and quality together',
+                 {'mimag_quality': 'HQ',
+                  'taxonomy': {'Genus': ['Bacteroides']}}, 2),
                 ('two filters together', {'min_completeness': 50,
-                                          'gunc_pass': True}, 2)):
+                                          'gunc_pass': True}, 3)):
             _, s = st.select_mags(setx, filters)
             ok = s['mags_kept'] == want
             print(('PASS  ' if ok else 'FAIL  ')
@@ -232,6 +269,32 @@ def main():
         failures += 0 if ok else 1
 
         # Rejections.
+        failures += expect_error(
+            'mimag_quality with min_completeness is rejected',
+            lambda: st.resolve_filters({'mimag_quality': 'HQ',
+                                        'min_completeness': 50}),
+            'use one or the other')
+        failures += expect_error(
+            'mimag_quality with max_contamination is rejected',
+            lambda: st.resolve_filters({'mimag_quality': 'MQ',
+                                        'max_contamination': 5}),
+            'use one or the other')
+        failures += expect_error(
+            'mimag_quality LQ is rejected',
+            lambda: st.resolve_filters({'mimag_quality': 'LQ'}),
+            'LQ is not allowed')
+        failures += expect_error(
+            'an unknown taxonomy rank is rejected',
+            lambda: st.resolve_filters({'taxonomy': {'Strain': ['x']}}),
+            'allowed ranks are')
+        failures += expect_error(
+            'an unknown mag_filters key is rejected',
+            lambda: st.resolve_filters({'min_complete': 50}),
+            'unknown mag_filters key')
+        failures += expect_error(
+            'a non-mapping taxonomy is rejected',
+            lambda: st.resolve_filters({'taxonomy': ['Bacteroides']}),
+            'must map a rank to a list')
         failures += expect_error(
             'missing column is rejected',
             lambda: st.read_strain_table(write_table(
