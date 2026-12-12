@@ -312,7 +312,11 @@ rule dereplicate_strain_set:
         # auditable without reading this file or the config that made it.
         {{
           echo "set: {wildcards.strain_set}"
-          echo "dRep: $(dRep --version 2>&1 | tr '\\n' ' ')"
+          # dRep has no --version flag; it prints its version only in the
+          # banner of its own help. `dRep --version` exits 1 with
+          # "unrecognized arguments", and on dRep 3.6.1 that error text is
+          # what landed in this file where the version should have been.
+          echo "dRep: $(dRep -h 2>&1 | grep -o 'dRep v[0-9][0-9.]*' | head -n 1)"
           echo "staged MAGs (input): $(ls {params.mags}/*.fa | wc -l | tr -d ' ')"
           echo "genomeInfo rows: $(($(wc -l < {input.genome_info}) - 1))"
           echo "dereplicated genomes (output): $(ls {output.genomes} | wc -l | tr -d ' ')"

@@ -38,9 +38,26 @@ from test_strain_table import make_run, write_table  # noqa: E402
 # A stub that writes the outputs dRep would, so the rule's own logic (work
 # directory handling, the parameter record, the counts) is tested without
 # installing dRep. It also records the command line it was given.
+#
+# The stub answers -h and --version the way dRep 3.6.1 really does, which is
+# the point of these two branches. dRep has NO --version flag: it exits 1
+# with "unrecognized arguments" and prints its version only in the banner of
+# its own help. An earlier stub answered --version with a version string,
+# which made this test agree with the rule's wrong assumption instead of
+# testing it, and the version capture failed silently on the real tool: all
+# three WF18 vervet references recorded dRep's usage error in
+# derep_params.txt where the version belonged.
 STUB_DREP = r'''#!/bin/bash
 set -euo pipefail
-if [[ "${1:-}" == "--version" ]]; then echo "dRep v3.4.2 (stub)"; exit 0; fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  printf '\n                ...::: dRep v3.6.1 (stub) :::...\n\n'
+  exit 0
+fi
+if [[ "${1:-}" == "--version" ]]; then
+  echo "usage: dRep [-h] {dereplicate,compare,check_dependencies} ..." >&2
+  echo "dRep: error: unrecognized arguments: --version" >&2
+  exit 1
+fi
 echo "$@" > "$STUB_DREP_ARGS"
 shift                      # drop "dereplicate"
 WORK="$1"; shift
@@ -207,7 +224,9 @@ def main():
                   and 'genomeInfo rows: 4' in text
                   and 'secondary_ani (-sa): 0.95' in text
                   and 'dRep did not run CheckM' in text
-                  and 'stub' in text)
+                  # The version, not dRep's usage error in its place.
+                  and 'dRep: dRep v3.6.1' in text
+                  and 'unrecognized arguments' not in text)
             print(('PASS  ' if ok else 'FAIL  ')
                   + 'derep_params.txt records the parameters, both counts and '
                     'the dRep version')
