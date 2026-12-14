@@ -15,10 +15,23 @@ def assembler_mem(key):
     return _resolve
 
 
+# Whether to keep SPAdes' assembly graph beside the contigs. Read once here
+# so both SPAdes rules agree, and so the output is declared or not declared at
+# parse time rather than produced and then deleted.
+KEEP_ASSEMBLY_GRAPH = bool(
+    config.get('params', {}).get('metaspades', {}).get(
+        'keep_assembly_graph', True))
+SPADES_GRAPH = 'assembly_graph_with_scaffolds.gfa'
+
+
 rule metaspades:
     """
 
     Performs a metagenomic assembly on a sample using MetaSPAdes.
+
+    Keeps SPAdes' assembly graph when params.metaspades.keep_assembly_graph is
+    set: it is the only direct evidence of circularity a short-read assembly
+    can give, and deleting the SPAdes output directory used to take it away.
 
     """
     input:
@@ -26,9 +39,17 @@ rule metaspades:
         fastq2=rules.host_filter.output.nonhost_R2
     output:
         contigs="output/assemble/metaspades/{sample}.contigs.fasta",
+        **({'graph': "output/assemble/metaspades/"
+                     "{sample}.assembly_graph.gfa"}
+           if KEEP_ASSEMBLY_GRAPH else {})
     params:
         temp_dir=directory("output/{sample}_temp/"),
-        extra=config['params']['metaspades']['extra']
+        extra=config['params']['metaspades']['extra'],
+        keep_graph=KEEP_ASSEMBLY_GRAPH,
+        # Named here as well as in output, so the shell can reference it
+        # without failing to format when the output is not declared.
+        graph="output/assemble/metaspades/{sample}.assembly_graph.gfa",
+        spades_graph=SPADES_GRAPH
     conda:
         "../env/assemble.yaml"
     threads:
@@ -56,6 +77,17 @@ rule metaspades:
 
         # move and rename the contigs file into a permanent directory
         mv {params.temp_dir}/contigs.fasta {output.contigs}
+
+        # Keep the assembly graph before the temp directory is removed. If it
+        # was asked for and SPAdes did not write one, fail rather than leave a
+        # missing output to surface later as a confusing DAG error.
+        if [ "{params.keep_graph}" = "True" ]; then
+            if [ ! -s {params.temp_dir}/{params.spades_graph} ]; then
+                echo "keep_assembly_graph is set but SPAdes wrote no {params.spades_graph} in {params.temp_dir}" >&2
+                exit 1
+            fi
+            mv {params.temp_dir}/{params.spades_graph} {params.graph}
+        fi
         rm -rf {params.temp_dir}
         """
 
@@ -103,9 +135,16 @@ rule metaspades_hybrid:
         long_reads="output/qc/host_filter_ont/nonhost/{sample}.ont.fastq.gz"
     output:
         draft="output/assemble/metaspades_hybrid/{sample}.draft.fasta",
+        **({'graph': "output/assemble/metaspades_hybrid/"
+                     "{sample}.draft.assembly_graph.gfa"}
+           if KEEP_ASSEMBLY_GRAPH else {})
     params:
         temp_dir=directory("output/{sample}_hybrid_temp/"),
-        extra=config['params']['metaspades']['extra']
+        extra=config['params']['metaspades']['extra'],
+        keep_graph=KEEP_ASSEMBLY_GRAPH,
+        graph="output/assemble/metaspades_hybrid/"
+              "{sample}.draft.assembly_graph.gfa",
+        spades_graph=SPADES_GRAPH
     conda:
         "../env/assemble.yaml"
     threads:
@@ -136,6 +175,16 @@ rule metaspades_hybrid:
         # move the contigs into a permanent directory as the draft; polishing
         # and lambda removal (long_reads.smk) make <sample>.contigs.fasta
         mv {params.temp_dir}/contigs.fasta {output.draft}
+
+        # The graph belongs to the DRAFT, before polishing, which is why it is
+        # named after it. See the metaspades rule for why it is kept.
+        if [ "{params.keep_graph}" = "True" ]; then
+            if [ ! -s {params.temp_dir}/{params.spades_graph} ]; then
+                echo "keep_assembly_graph is set but SPAdes wrote no {params.spades_graph} in {params.temp_dir}" >&2
+                exit 1
+            fi
+            mv {params.temp_dir}/{params.spades_graph} {params.graph}
+        fi
         rm -rf {params.temp_dir}
         """
 
