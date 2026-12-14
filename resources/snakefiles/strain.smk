@@ -613,7 +613,9 @@ rule instrain_profile:
     retries:
         config.get('retries', {}).get('instrain_profile', 2)
     resources:
-        mem_mb = strain_mem_escalate('instrain_profile', base_default=64000),
+        # 64 GB killed 36 of the first 165 profiles against a 2,291-genome
+        # reference; see mem_mb.instrain_profile in config.yaml.
+        mem_mb = strain_mem_escalate('instrain_profile', base_default=256000),
         runtime = strain_runtime_escalate('instrain_profile', base_default=720)
     conda:
         '../env/instrain.yaml'

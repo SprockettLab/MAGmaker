@@ -764,6 +764,23 @@ mem_mb:
   # was not measured; 16 GB is a first value, not a measured one.
   quast: 16000
   quast_max: 64000
+  # inStrain profile, one job per sample in a strain set. Its memory scales
+  # with the number of scaffolds it keeps after coverage filtering, and so
+  # with the size of the dereplicated reference, not with the sample.
+  #
+  # Measured on WF18_Vervet_All (2026-12-14): a reference of 2,291
+  # dereplicated genomes, 4.2 Gbp in 563,264 scaffolds. At the previous 64 GB
+  # default, 36 of the first 165 profiles were killed OUT_OF_MEMORY, each
+  # after 1 to 4 hours. sacct recorded MaxRSS 66,130,008 KiB (63.1 GiB)
+  # against a 62.5 GiB request, so the jobs died pinned at the ceiling and
+  # the true peak is unknown, only known to exceed it. Reprofiled at 256 GB:
+  # 0 failures.
+  #
+  # 256 GB is therefore an upper bound that works, not a measured peak. A
+  # smaller reference needs far less. inStrain's memory also scales with
+  # threads, so lowering threads.instrain_profile is the other lever.
+  instrain_profile: 256000
+  instrain_profile_max: 512000
   multiqc: 32000
   checkm2: 32000
   # GTDB-Tk's memory is dominated by pplacer during classify_wf, which loads
