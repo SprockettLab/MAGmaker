@@ -37,6 +37,17 @@ strain_rows = strain_table.read_strain_table(strain_table_fp)
 strain_sets = strain_table.sets_in(strain_rows)
 
 
+# A Set name is one directory level, never a path. Without this, Snakemake's
+# wildcards match across slashes: strain_set matched "WF18_Vervet_All/
+# compare_batches" and made stage_strain_set's manifest.tsv ambiguous with
+# partition_compare_stb's, so the DAG would not build. Constraining the
+# wildcards rules out that whole class of collision rather than renaming one
+# output to dodge it.
+wildcard_constraints:
+    strain_set=r'[^/]+',
+    batch=r'\d+',
+
+
 def rows_for_set(name):
     """in : a Set name from the strain table; out: its rows"""
     return [r for r in strain_rows if r['Set'] == name]
