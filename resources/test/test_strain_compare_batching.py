@@ -128,6 +128,18 @@ def main():
           'rows from %d batches' in merge)
 
     print()
+    print('== wildcards cannot match across directory levels')
+    # Without this, strain_set matched "WF18_Vervet_All/compare_batches" and
+    # stage_strain_set's manifest.tsv became ambiguous with the partition's,
+    # so the DAG would not build at all.
+    check('strain_set is constrained to one level', True,
+          bool(re.search(r"strain_set\s*=\s*r?'\[\^/\]\+'", text)))
+    check('batch is constrained to digits', True,
+          bool(re.search(r"batch\s*=\s*r?'\\\\?d\+'", text)))
+    check('the constraint block comes before the rules', True,
+          text.index('wildcard_constraints:') < text.index('rule '))
+
+    print()
     print('== the overall target is unchanged')
     check('strain_all still asks for compare.done', True,
           bool(re.search(r"rule strain_all:.*?compare\.done", text, re.S)))
