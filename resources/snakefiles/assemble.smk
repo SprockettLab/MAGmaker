@@ -15,13 +15,43 @@ def assembler_mem(key):
     return _resolve
 
 
-# Whether to keep SPAdes' assembly graph beside the contigs. Read once here
-# so both SPAdes rules agree, and so the output is declared or not declared at
-# parse time rather than produced and then deleted.
-KEEP_ASSEMBLY_GRAPH = bool(
-    config.get('params', {}).get('metaspades', {}).get(
-        'keep_assembly_graph', True))
+# SPAdes' assembly graph and contig paths. Both are moved out of the SPAdes
+# output directory and marked temp(): rule assembly_graph_circularity consumes
+# them and Snakemake removes them afterwards, so a run keeps a few kilobytes
+# of circularity calls per assembly rather than a graph 1.5 to 3 times the
+# size of the contigs FASTA.
+#
+# There is no longer a keep-or-not switch. The earlier version kept the graph
+# behind params.metaspades.keep_assembly_graph, which meant choosing between
+# an expensive artefact and no evidence at all; extracting the calls and
+# dropping the graph makes the choice unnecessary.
 SPADES_GRAPH = 'assembly_graph_with_scaffolds.gfa'
+SPADES_PATHS = 'contigs.paths'
+
+
+def spades_assemblies(template):
+    """in : a path template with {assembler} and {sample}
+       out: one path per SPAdes assembly the run builds
+
+    Only SPAdes writes the GFA and contigs.paths this reads, so flye and
+    myloasm assemblies are not included; flye writes its own graph in its own
+    form and already reports circularity per contig.
+    """
+    out = []
+    for assembler in (config.get('assemblers') or []):
+        if 'metaspades' not in assembler:
+            continue
+        # samples_for_assembler, not every sample: metaSPAdes cannot run on a
+        # single-end sample and asking for its graph would request an
+        # assembly that is never built.
+        out += [template.format(assembler=assembler, sample=s)
+                for s in samples_for_assembler(assembler)]
+    for assembler in (config.get('hybrid_assemblers') or []):
+        if 'metaspades' not in assembler:
+            continue
+        out += [template.format(assembler=assembler, sample=s)
+                for s in long_read_samples]
+    return out
 
 
 rule metaspades:
@@ -39,17 +69,14 @@ rule metaspades:
         fastq2=rules.host_filter.output.nonhost_R2
     output:
         contigs="output/assemble/metaspades/{sample}.contigs.fasta",
-        **({'graph': "output/assemble/metaspades/"
-                     "{sample}.assembly_graph.gfa"}
-           if KEEP_ASSEMBLY_GRAPH else {})
+        # temp(): consumed by assembly_graph_circularity, then removed.
+        graph=temp("output/assemble/metaspades/{sample}.assembly_graph.gfa"),
+        paths=temp("output/assemble/metaspades/{sample}.contigs.paths")
     params:
         temp_dir=directory("output/{sample}_temp/"),
         extra=config['params']['metaspades']['extra'],
-        keep_graph=KEEP_ASSEMBLY_GRAPH,
-        # Named here as well as in output, so the shell can reference it
-        # without failing to format when the output is not declared.
-        graph="output/assemble/metaspades/{sample}.assembly_graph.gfa",
-        spades_graph=SPADES_GRAPH
+        spades_graph=SPADES_GRAPH,
+        spades_paths=SPADES_PATHS
     conda:
         "../env/assemble.yaml"
     threads:
@@ -78,16 +105,19 @@ rule metaspades:
         # move and rename the contigs file into a permanent directory
         mv {params.temp_dir}/contigs.fasta {output.contigs}
 
-        # Keep the assembly graph before the temp directory is removed. If it
-        # was asked for and SPAdes did not write one, fail rather than leave a
-        # missing output to surface later as a confusing DAG error.
-        if [ "{params.keep_graph}" = "True" ]; then
-            if [ ! -s {params.temp_dir}/{params.spades_graph} ]; then
-                echo "keep_assembly_graph is set but SPAdes wrote no {params.spades_graph} in {params.temp_dir}" >&2
+        # The graph and the contig paths move out before the temp directory
+        # goes. Both are temp() outputs: assembly_graph_circularity reads them
+        # and Snakemake then removes them, so the run keeps the calls and not
+        # the graph. A missing one fails here rather than surfacing later as a
+        # confusing DAG error.
+        for f in {params.spades_graph} {params.spades_paths}; do
+            if [ ! -s {params.temp_dir}/$f ]; then
+                echo "SPAdes wrote no $f in {params.temp_dir}" >&2
                 exit 1
             fi
-            mv {params.temp_dir}/{params.spades_graph} {params.graph}
-        fi
+        done
+        mv {params.temp_dir}/{params.spades_graph} {output.graph}
+        mv {params.temp_dir}/{params.spades_paths} {output.paths}
         rm -rf {params.temp_dir}
         """
 
@@ -135,16 +165,15 @@ rule metaspades_hybrid:
         long_reads="output/qc/host_filter_ont/nonhost/{sample}.ont.fastq.gz"
     output:
         draft="output/assemble/metaspades_hybrid/{sample}.draft.fasta",
-        **({'graph': "output/assemble/metaspades_hybrid/"
-                     "{sample}.draft.assembly_graph.gfa"}
-           if KEEP_ASSEMBLY_GRAPH else {})
+        graph=temp("output/assemble/metaspades_hybrid/"
+                   "{sample}.assembly_graph.gfa"),
+        paths=temp("output/assemble/metaspades_hybrid/"
+                   "{sample}.contigs.paths")
     params:
         temp_dir=directory("output/{sample}_hybrid_temp/"),
         extra=config['params']['metaspades']['extra'],
-        keep_graph=KEEP_ASSEMBLY_GRAPH,
-        graph="output/assemble/metaspades_hybrid/"
-              "{sample}.draft.assembly_graph.gfa",
-        spades_graph=SPADES_GRAPH
+        spades_graph=SPADES_GRAPH,
+        spades_paths=SPADES_PATHS
     conda:
         "../env/assemble.yaml"
     threads:
@@ -176,15 +205,16 @@ rule metaspades_hybrid:
         # and lambda removal (long_reads.smk) make <sample>.contigs.fasta
         mv {params.temp_dir}/contigs.fasta {output.draft}
 
-        # The graph belongs to the DRAFT, before polishing, which is why it is
-        # named after it. See the metaspades rule for why it is kept.
-        if [ "{params.keep_graph}" = "True" ]; then
-            if [ ! -s {params.temp_dir}/{params.spades_graph} ]; then
-                echo "keep_assembly_graph is set but SPAdes wrote no {params.spades_graph} in {params.temp_dir}" >&2
+        # The graph and paths describe the DRAFT, before polishing. See the
+        # metaspades rule for why they are extracted and then removed.
+        for f in {params.spades_graph} {params.spades_paths}; do
+            if [ ! -s {params.temp_dir}/$f ]; then
+                echo "SPAdes wrote no $f in {params.temp_dir}" >&2
                 exit 1
             fi
-            mv {params.temp_dir}/{params.spades_graph} {params.graph}
-        fi
+        done
+        mv {params.temp_dir}/{params.spades_graph} {output.graph}
+        mv {params.temp_dir}/{params.spades_paths} {output.paths}
         rm -rf {params.temp_dir}
         """
 
@@ -285,6 +315,109 @@ def all_assembly_reports(template):
             for a in (config.get('hybrid_assemblers') or [])
             for s in long_read_samples]
     return out
+
+
+rule assembly_graph_circularity:
+    """
+    Calls which contigs of a SPAdes assembly are circular, from the assembly
+    graph, and lets the graph be deleted.
+
+    The graph is the only direct evidence of circularity a short-read assembly
+    gives: a circular element is a path that returns to where it started.
+    Without it, circularity rests on a terminal-repeat call, which is a
+    signature rather than proof.
+
+    GFA segment names and contig names do not overlap at all, so contigs.paths
+    is the required bridge. Measured on metaSPAdes 4.3.0: 543,569 contigs
+    named NODE_n_length_..._cov_..., 560,661 segments named as bare edge IDs,
+    zero names in common.
+
+    For a hybrid assembly the graph describes the DRAFT, before polishing, so
+    the draft is what the contigs are read from.
+    """
+    input:
+        graph="output/assemble/{assembler}/{sample}.assembly_graph.gfa",
+        paths="output/assemble/{assembler}/{sample}.contigs.paths",
+        contigs=lambda wildcards: (
+            "output/assemble/{0}/{1}.draft.fasta".format(
+                wildcards.assembler, wildcards.sample)
+            if 'hybrid' in wildcards.assembler
+            else "output/assemble/{0}/{1}.contigs.fasta".format(
+                wildcards.assembler, wildcards.sample))
+    output:
+        tsv="output/assemble/{assembler}/{sample}.circularity.tsv",
+        params_txt="output/assemble/{assembler}/"
+                   "{sample}.circularity_params.txt"
+    params:
+        out_prefix="output/assemble/{assembler}/{sample}.circularity",
+        script=os.path.join(workflow.basedir,
+                            'resources/scripts/assembly_graph_circularity.py')
+    wildcard_constraints:
+        assembler=r"[A-Za-z0-9_]+",
+        sample=r"[A-Za-z0-9_.\-]+"
+    conda:
+        "../env/assemble.yaml"
+    log:
+        "output/logs/assemble/assembly_graph_circularity/"
+        "{assembler}/{sample}.log"
+    retries:
+        config['retries'].get('assembly_graph_circularity', 2)
+    resources:
+        mem_mb=mem_escalate('assembly_graph_circularity', base_default=16000),
+        runtime=runtime_escalate('assembly_graph_circularity',
+                                 base_default=120)
+    shell:
+        """
+        export PATH="$CONDA_PREFIX/bin:$PATH"
+        python3 {params.script} \
+            --gfa {input.graph} \
+            --paths {input.paths} \
+            --contigs {input.contigs} \
+            --assembler {wildcards.assembler} \
+            --sample {wildcards.sample} \
+            --out {params.out_prefix} > {log} 2>&1
+        """
+
+
+rule merge_assembly_circularity:
+    """
+    One circularity table for the whole run, one row per contig of every
+    SPAdes assembly.
+
+    Requesting this is what makes the per-assembly calls happen at all: the
+    graph and contigs.paths are temp(), and a temp() output with no consumer
+    in the DAG is removed as soon as it is produced. Rule all asks for this
+    table, so every SPAdes assembly gets parsed before its graph goes.
+    """
+    input:
+        lambda wildcards: spades_assemblies(
+            "output/assemble/{assembler}/{sample}.circularity.tsv")
+    output:
+        "output/assemble/assembly_circularity.tsv"
+    log:
+        "output/logs/assemble/merge_assembly_circularity.log"
+    run:
+        header = None
+        total = 0
+        with open(output[0], 'w') as out, open(log[0], 'w') as logfh:
+            for path in input:
+                with open(path) as fh:
+                    first = fh.readline().rstrip('\n')
+                    if header is None:
+                        header = first
+                        out.write(header + '\n')
+                    elif first != header:
+                        raise ValueError(
+                            '%s has a different header than the first table; '
+                            'they cannot be concatenated' % path)
+                    rows = 0
+                    for line in fh:
+                        if line.strip():
+                            out.write(line)
+                            rows += 1
+                logfh.write('%s\t%d rows\n' % (path, rows))
+                total += rows
+            logfh.write('tables: %d, rows: %d\n' % (len(input), total))
 
 
 rule quast:

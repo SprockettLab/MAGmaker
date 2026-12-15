@@ -76,6 +76,9 @@ rule all:
         "output/qc/host_filter/host_genome_counts.tsv",
         "output/assemble/multiqc_assemble/multiqc.html",
         "output/assemble/assembly_stats.tsv",
+        # Asking for this is what makes the SPAdes assembly graphs be parsed
+        # before they are deleted; see merge_assembly_circularity.
+        "output/assemble/assembly_circularity.tsv",
         "output/prototype_selection/sourmash_plot",
         "output/prototype_selection/prototype_selection/selected_prototypes.yaml",
         *metaphlan_targets,

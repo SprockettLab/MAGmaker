@@ -230,25 +230,22 @@ params:
     # when every quality is the same character, as in SRA Lite downloads
     # (all bases '?', Q30 in Phred+33). Set '--phred-offset 33' for those.
     extra: ''
-    # Keep SPAdes' assembly graph (assembly_graph_with_scaffolds.gfa) beside
-    # the contigs, for metaspades and metaspades_hybrid both. Until now the
-    # rule moved contigs.fasta out and deleted the rest of the SPAdes output,
-    # taking the graph with it.
     #
-    # Why it is worth keeping: the graph is the only direct evidence of
-    # circularity a SHORT-READ assembly can give. A circular element appears
-    # as a node whose two ends join each other with no other branching, which
-    # is what SCAPP, Recycler, plasmidSPAdes and gplas all read. Without it,
-    # circularity from short reads rests on geNomad's terminal-repeat call,
-    # which is a signature rather than proof, or on junction-spanning read
-    # pairs, which needs a separate mapping. Long-read assemblies do not need
-    # it: flye already writes assembly_graph.gfa and reports circularity per
-    # contig.
+    # SPAdes' assembly graph is not configurable and is not kept. Both SPAdes
+    # rules move assembly_graph_with_scaffolds.gfa and contigs.paths out of
+    # the SPAdes output directory as temp() files; rule
+    # assembly_graph_circularity reads them and writes
+    # <sample>.circularity.tsv, and Snakemake then deletes them. A run keeps a
+    # few kilobytes of calls per assembly instead of a graph 1.5 to 3 times
+    # the size of the contigs FASTA, which would be order 100 GB across a
+    # 90-sample arm.
     #
-    # It costs disk. The graph runs roughly 1.5 to 3 times the size of the
-    # contigs FASTA, so expect order 100 GB across a 90-sample arm. Set false
-    # on a run where plasmids and circular elements are not of interest.
-    keep_assembly_graph: true
+    # The graph is the only direct evidence of circularity a SHORT-READ
+    # assembly can give: a circular element is a path that returns to where it
+    # started. Without it, circularity rests on geNomad's terminal-repeat
+    # call, a signature rather than proof, or on junction-spanning read pairs,
+    # which needs a separate mapping. Long-read assemblies are unaffected;
+    # flye writes its own graph and reports circularity per contig.
 
   metaquast:
     reference_dir: "resources/db/metaquast/"
