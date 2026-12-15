@@ -639,9 +639,19 @@ rule instrain_profile:
         """
 
 
-rule instrain_compare:
+# How many compare jobs the genomes are split across. See the scope note on
+# rule instrain_compare_batch for why this exists and why 48.
+compare_batches = int(instrain_config.get('compare_batches', 48))
+if compare_batches < 1:
+    raise WorkflowError(
+        'strain.instrain.compare_batches must be at least 1, got %d'
+        % compare_batches)
+COMPARE_BATCHES = list(range(compare_batches))
+
+
+rule select_compare_profiles:
     """
-    Pairwise popANI across one set's profiles.
+    Choose which profiles go into the comparison, once, for every batch.
 
     inStrain compare fails outright the moment ONE input profile lacks
     genome-level information, and a sample with essentially no coverage
@@ -651,41 +661,27 @@ rule instrain_compare:
     for being long-read are listed there too: a sample missing from an
     analysis has to be visible in that analysis's own output, not merely
     absent.
+
+    Selecting once and writing the list to a file matters now that compare is
+    batched: every batch must compare exactly the same samples, or the batches
+    would not be parts of one analysis.
     """
     input:
         profiles = lambda wildcards: expand(
             os.path.join(strain_outdir, '{strain_set}', 'profiles',
                          '{sample}.done'),
             strain_set=wildcards.strain_set,
-            sample=[r['Sample'] for r in mappable_rows(wildcards.strain_set)]),
-        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
-                           'megamag.stb')
+            sample=[r['Sample'] for r in mappable_rows(wildcards.strain_set)])
     output:
-        done = touch(os.path.join(strain_outdir, '{strain_set}',
-                                  'compare.done')),
         inputs_txt = os.path.join(strain_outdir, '{strain_set}',
-                                  'compare_inputs.txt')
+                                  'compare_inputs.txt'),
+        usable = os.path.join(strain_outdir, '{strain_set}',
+                              'compare_profiles.txt')
     params:
-        outdir = lambda wildcards: set_path(wildcards, 'compare'),
         profiles_dir = lambda wildcards: set_path(wildcards, 'profiles'),
         samples = lambda wildcards: [r['Sample'] for r
                                      in mappable_rows(wildcards.strain_set)],
-        excluded = lambda wildcards: excluded_rows(wildcards.strain_set),
-        extra = instrain_config.get('compare_extra', '')
-    threads:
-        config.get('threads', {}).get('instrain_compare', 32)
-    retries:
-        config.get('retries', {}).get('instrain_compare', 2)
-    resources:
-        mem_mb = strain_mem_escalate('instrain_compare', base_default=128000),
-        runtime = strain_runtime_escalate('instrain_compare',
-                                          base_default=1440)
-    conda:
-        '../env/instrain.yaml'
-    log:
-        'output/logs/strain/instrain_compare/{strain_set}.log'
-    benchmark:
-        'output/benchmarks/strain/instrain_compare/{strain_set}.txt'
+        excluded = lambda wildcards: excluded_rows(wildcards.strain_set)
     run:
         usable, no_genome_info = [], []
         for sample in params.samples:
@@ -702,6 +698,7 @@ rule instrain_compare:
             fh.write('set: %s\n' % wildcards.strain_set)
             fh.write('samples in the strain table: %d\n' % total)
             fh.write('compared: %d\n' % len(usable))
+            fh.write('compare batches: %d\n' % compare_batches)
             fh.write('excluded, long-read (never mapped): %d\n'
                      % len(params.excluded))
             for sample, why in params.excluded:
@@ -722,12 +719,201 @@ rule instrain_compare:
                 % (wildcards.strain_set, len(usable), total,
                    output.inputs_txt))
 
-        shell(
-            'rm -rf {params.outdir} && '
-            'inStrain compare -i ' + ' '.join(usable) + ' '
-            '-o {params.outdir} -s {input.stb} -p {threads} '
-            '--database_mode --skip_plot_generation {params.extra} '
-            '> {log} 2>&1')
+        with open(output.usable, 'w') as fh:
+            for profile in usable:
+                fh.write('%s\n' % profile)
+
+
+rule partition_compare_stb:
+    """
+    Split the MegaMAG's scaffold-to-bin file into per-batch files.
+
+    Balanced by scaffold count, not genome count, because compare's work
+    scales with scaffolds and MAG scaffold counts vary by orders of magnitude.
+    A genome is never split: splitting one would change which scaffolds are
+    compared together.
+    """
+    input:
+        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                           'megamag.stb')
+    output:
+        stbs = expand(os.path.join(strain_outdir, '{{strain_set}}',
+                                   'compare_batches', 'batch_{batch}.stb'),
+                      batch=COMPARE_BATCHES),
+        manifest = os.path.join(strain_outdir, '{strain_set}',
+                                'compare_batches', 'manifest.tsv')
+    params:
+        out_dir = lambda wildcards: set_path(wildcards, 'compare_batches'),
+        batches = compare_batches,
+        script = os.path.join(workflow.basedir,
+                              'resources/scripts/partition_stb.py')
+    log:
+        'output/logs/strain/partition_compare_stb/{strain_set}.log'
+    shell:
+        'python3 {params.script} --stb {input.stb} '
+        '--batches {params.batches} --out-dir {params.out_dir} '
+        '--manifest {output.manifest} > {log} 2>&1'
+
+
+rule instrain_compare_batch:
+    """
+    Pairwise popANI for one batch of genomes.
+
+    WHY COMPARE IS BATCHED. popANI is computed per genome independently, so
+    comparing a subset of genomes yields exactly the comparisons that subset
+    would get from a whole-reference run: batching changes the scheduling, not
+    the arithmetic.
+
+    One job over a whole MegaMAG does not scale. Measured on the WF18 vervet
+    set (2,291 species, 563,264 scaffolds, 191 samples) on 2026-12-15, a single
+    32-core job reached 32,626 of 563,264 scaffolds in 26.3 wall hours while
+    averaging 5.5 of its 32 cores: 145.1 CPU hours, 17% CPU efficiency, 157.6
+    GB peak of 250 GB. Extrapolated, the scaffold phase alone needed about 14
+    days. It is bound on reading 191 profiles, not on CPU, so raising the core
+    count of ONE process buys almost nothing; separate processes each get their
+    own I/O stream, which is the resource that is saturated.
+
+    48 batches is the default because it is a large speedup while keeping each
+    batch's output small enough to merge cheaply, and because the per-batch
+    core count can stay low precisely since cores were never the limit. Raise
+    strain.instrain.compare_batches for more parallelism.
+
+    An empty batch (more batches than genomes) writes its marker and does no
+    work, so the job list can be fixed before the reference exists.
+    """
+    input:
+        usable = os.path.join(strain_outdir, '{strain_set}',
+                              'compare_profiles.txt'),
+        stb = os.path.join(strain_outdir, '{strain_set}', 'compare_batches',
+                           'batch_{batch}.stb')
+    output:
+        done = touch(os.path.join(strain_outdir, '{strain_set}',
+                                  'compare_batches', '{batch}.done'))
+    params:
+        outdir = lambda wildcards: set_path(wildcards, 'compare_batches',
+                                            wildcards.batch, 'compare'),
+        extra = instrain_config.get('compare_extra', '')
+    threads:
+        config.get('threads', {}).get('instrain_compare_batch', 8)
+    retries:
+        config.get('retries', {}).get('instrain_compare_batch', 2)
+    resources:
+        mem_mb = strain_mem_escalate('instrain_compare_batch',
+                                     base_default=64000),
+        runtime = strain_runtime_escalate('instrain_compare_batch',
+                                          base_default=1440)
+    conda:
+        '../env/instrain.yaml'
+    log:
+        'output/logs/strain/instrain_compare_batch/{strain_set}.{batch}.log'
+    benchmark:
+        'output/benchmarks/strain/instrain_compare_batch/{strain_set}.{batch}.txt'
+    shell:
+        'if [ ! -s {input.stb} ]; then '
+        '  echo "batch {wildcards.batch}: no genomes, nothing to compare" '
+        '    > {log}; '
+        'else '
+        '  rm -rf {params.outdir} && '
+        '  inStrain compare -i $(tr "\\n" " " < {input.usable}) '
+        '    -o {params.outdir} -s {input.stb} -p {threads} '
+        '    --database_mode --skip_plot_generation {params.extra} '
+        '    > {log} 2>&1; '
+        'fi'
+
+
+rule instrain_compare:
+    """
+    Merge the batches into one set of comparison tables.
+
+    Each table type is concatenated with a single header. Every batch holds a
+    distinct set of genomes, so no row can appear twice and no deduplication
+    is needed or done. An empty batch contributes nothing and is counted in
+    compare_merge.txt, so a batch that produced no output is visible rather
+    than silently absent.
+    """
+    input:
+        dones = expand(os.path.join(strain_outdir, '{{strain_set}}',
+                                    'compare_batches', '{batch}.done'),
+                       batch=COMPARE_BATCHES),
+        manifest = os.path.join(strain_outdir, '{strain_set}',
+                                'compare_batches', 'manifest.tsv'),
+        inputs_txt = os.path.join(strain_outdir, '{strain_set}',
+                                  'compare_inputs.txt')
+    output:
+        done = touch(os.path.join(strain_outdir, '{strain_set}',
+                                  'compare.done')),
+        report = os.path.join(strain_outdir, '{strain_set}',
+                              'compare_merge.txt')
+    params:
+        batch_dir = lambda wildcards: set_path(wildcards, 'compare_batches'),
+        outdir = lambda wildcards: set_path(wildcards, 'compare', 'output'),
+        batches = COMPARE_BATCHES
+    log:
+        'output/logs/strain/instrain_compare_merge/{strain_set}.log'
+    run:
+        import glob as _glob
+
+        os.makedirs(params.outdir, exist_ok=True)
+        # Group every batch's output tables by their name without the batch's
+        # own prefix, so the merged files are named as a single run's would be.
+        tables = {}
+        empty_batches = []
+        for batch in params.batches:
+            out = os.path.join(params.batch_dir, str(batch), 'compare',
+                               'output')
+            found = sorted(_glob.glob(os.path.join(out, '*.tsv')))
+            if not found:
+                empty_batches.append(batch)
+                continue
+            for path in found:
+                name = os.path.basename(path)
+                # inStrain names outputs <dirname>_<table>.tsv; the dirname is
+                # 'compare' for every batch, so the table name is already
+                # common across batches.
+                tables.setdefault(name, []).append((batch, path))
+
+        written = {}
+        for name, parts in sorted(tables.items()):
+            target = os.path.join(params.outdir, name)
+            rows = 0
+            with open(target, 'w') as out_fh:
+                header_written = False
+                for _, path in parts:
+                    with open(path) as in_fh:
+                        header = in_fh.readline()
+                        if not header:
+                            continue
+                        if not header_written:
+                            out_fh.write(header)
+                            header_written = True
+                        for line in in_fh:
+                            out_fh.write(line)
+                            rows += 1
+            written[name] = (len(parts), rows)
+
+        with open(output.report, 'w') as fh:
+            fh.write('set: %s\n' % wildcards.strain_set)
+            fh.write('batches: %d\n' % len(params.batches))
+            fh.write('batches with output: %d\n'
+                     % (len(params.batches) - len(empty_batches)))
+            fh.write('batches with no output: %d\n' % len(empty_batches))
+            if empty_batches:
+                fh.write('  %s\n' % ', '.join(str(b) for b in empty_batches))
+                fh.write('  (expected only where a batch held no genomes; '
+                         'check manifest.tsv)\n')
+            fh.write('merged tables:\n')
+            for name in sorted(written):
+                n_parts, rows = written[name]
+                fh.write('  %-46s %d rows from %d batches\n'
+                         % (name, rows, n_parts))
+            fh.write('\nNothing is deduplicated: each batch holds a distinct '
+                     'set of genomes,\nso a row cannot appear twice.\n')
+
+        if not written:
+            raise WorkflowError(
+                'set %s: no batch produced any comparison table. See %s and '
+                'the per-batch logs.'
+                % (wildcards.strain_set, output.report))
 
 
 rule strain_all:

@@ -285,13 +285,31 @@ An `ont` row is therefore excluded from mapping and named in the set's `compare_
 `--database_mode` is what makes per-genome information exist in the profile at all, which `compare` then needs.
 Its output is a directory tracked by a sentinel: inStrain writes a tree whose file set depends on the data, so declaring the files would make a legitimately sparse profile look like a failed job.
 
-`instrain_compare` runs one job per set.
+**Compare is batched across genomes.**
+popANI is computed per genome independently, so comparing a subset of genomes gives exactly the comparisons that subset would get from a whole-reference run: batching changes the scheduling, not the arithmetic.
+
+One job over a whole MegaMAG does not scale.
+On WF18_Vervet_All (2,291 species, 563,264 scaffolds, 191 samples), a single 32-core compare reached 32,626 of 563,264 scaffolds in 26.3 wall hours while averaging 5.5 of its 32 cores: 145.1 CPU hours, 17% CPU efficiency, 157.6 GB peak of 250 GB.
+The scaffold phase alone extrapolated to about 14 days, against a 72-hour limit, and compare does not checkpoint.
+It is bound on reading the profiles, not on CPU, so raising one process's core count buys almost nothing; separate processes each get their own I/O stream, which is the resource that is saturated.
+
+`strain.instrain.compare_batches` sets how many jobs the genomes are split across, default 48.
+`partition_compare_stb` splits `megamag.stb` by scaffold count rather than genome count, because compare's work scales with scaffolds and MAG scaffold counts vary by orders of magnitude; a batched job is only as fast as its slowest batch.
+A genome is never split across batches.
+`compare_batches/manifest.tsv` records the genomes and scaffolds per batch and how far the largest batch sits from the mean.
+A batch with no genomes, which happens when there are more batches than genomes, writes its marker and does no work.
+
+`select_compare_profiles` chooses the usable profiles **once**, so every batch compares the same samples.
 **inStrain compare fails outright the moment one input profile lacks genome-level information**, and a sample with essentially no coverage against the MegaMAG never produces that file.
 So the usable profiles are selected at run time rather than assumed.
 
 `compare_inputs.txt` accounts for every sample in the table, under one of three headings: compared, excluded as long-read, or excluded for having no genome-level profile info.
 A sample missing from an analysis has to be visible in that analysis's own output, not merely absent.
 If fewer than two profiles are usable the rule fails, since a pairwise comparison needs two.
+
+`instrain_compare` then merges the batches into one set of tables under `compare/output/`, concatenating each table type with a single header.
+Nothing is deduplicated: each batch holds a distinct set of genomes, so a row cannot appear twice.
+`compare_merge.txt` reports the rows merged per table and names any batch that produced no output, so an empty batch is visible rather than silently absent.
 
 Outputs, per set:
 
@@ -301,8 +319,13 @@ output/strain/<Set>/megamag/megamag.stb
 output/strain/<Set>/megamag/megamag_report.txt
 output/strain/<Set>/mapping/<Sample>.sorted.bam{,.bai}
 output/strain/<Set>/profiles/<Sample>/
-output/strain/<Set>/compare/
+output/strain/<Set>/compare_batches/batch_<N>.stb
+output/strain/<Set>/compare_batches/manifest.tsv
+output/strain/<Set>/compare_batches/<N>/compare/
+output/strain/<Set>/compare/output/
 output/strain/<Set>/compare_inputs.txt
+output/strain/<Set>/compare_profiles.txt
+output/strain/<Set>/compare_merge.txt
 ```
 
 The field convention for "same strain" is popANI >= 99.999%, applied to `compare`'s output; this track computes the comparison and does not threshold it.
@@ -310,8 +333,11 @@ The field convention for "same strain" is popANI >= 99.999%, applied to `compare
 ### Settings
 
 `strain.map.bowtie2_extra`, `strain.map.bowtie2_build_extra`, `strain.instrain.profile_extra` and `strain.instrain.compare_extra` are passed through verbatim.
-Threads: `strain_bowtie2_build` 32, `strain_bowtie2` 16, `instrain_profile` 16, `instrain_compare` 32.
-Memory and runtime escalate on retry from 64 GB/480 min (index), 32 GB/480 min (map), 64 GB/720 min (profile) and 128 GB/1440 min (compare).
+`strain.instrain.compare_batches` sets the number of compare jobs, default 48.
+
+Threads: `strain_bowtie2_build` 32, `strain_bowtie2` 16, `instrain_profile` 16, `instrain_compare_batch` 8.
+Cores per compare batch are low on purpose: compare is I/O bound, so parallelism comes from running many batches rather than from widening one.
+Memory and runtime escalate on retry from 64 GB/480 min (index), 32 GB/480 min (map), 256 GB/2880 min (profile) and 64 GB/1440 min (compare batch, ceiling 256 GB).
 
 ## Not here yet
 
