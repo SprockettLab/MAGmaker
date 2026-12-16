@@ -40,12 +40,13 @@ strain_sets = strain_table.sets_in(strain_rows)
 # A Set name is one directory level, never a path. Without this, Snakemake's
 # wildcards match across slashes: strain_set matched "WF18_Vervet_All/
 # compare_batches" and made stage_strain_set's manifest.tsv ambiguous with
-# partition_compare_stb's, so the DAG would not build. Constraining the
-# wildcards rules out that whole class of collision rather than renaming one
-# output to dodge it.
+# another rule's, so the DAG would not build. Constraining the wildcards rules
+# out that whole class of collision rather than renaming one output to dodge
+# it. A genome name is also one level: it is a MAG file name and may contain
+# dots, but never a slash.
 wildcard_constraints:
     strain_set=r'[^/]+',
-    batch=r'\d+',
+    genome=r'[^/]+',
 
 
 def rows_for_set(name):
@@ -650,14 +651,16 @@ rule instrain_profile:
         """
 
 
-# How many compare jobs the genomes are split across. See the scope note on
-# rule instrain_compare_batch for why this exists and why 48.
-compare_batches = int(instrain_config.get('compare_batches', 48))
-if compare_batches < 1:
-    raise WorkflowError(
-        'strain.instrain.compare_batches must be at least 1, got %d'
-        % compare_batches)
-COMPARE_BATCHES = list(range(compare_batches))
+def compare_genomes(wildcards):
+    """in : wildcards carrying strain_set
+       out: the genome names in that set's MegaMAG, from the checkpoint
+
+    Reading the stb AFTER list_compare_genomes has run is why that rule is a
+    checkpoint: the genome list does not exist until the MegaMAG is built, so
+    the number of compare jobs cannot be known when the workflow is parsed."""
+    done = checkpoints.list_compare_genomes.get(**wildcards).output.listing
+    with open(done) as fh:
+        return [line.strip() for line in fh if line.strip()]
 
 
 rule select_compare_profiles:
@@ -709,7 +712,7 @@ rule select_compare_profiles:
             fh.write('set: %s\n' % wildcards.strain_set)
             fh.write('samples in the strain table: %d\n' % total)
             fh.write('compared: %d\n' % len(usable))
-            fh.write('compare batches: %d\n' % compare_batches)
+            fh.write('compare: one job per genome (inStrain --genome)\n')
             fh.write('excluded, long-read (never mapped): %d\n'
                      % len(params.excluded))
             for sample, why in params.excluded:
@@ -735,52 +738,63 @@ rule select_compare_profiles:
                 fh.write('%s\n' % profile)
 
 
-rule partition_compare_stb:
+checkpoint list_compare_genomes:
     """
-    Split the MegaMAG's scaffolds into a per-batch scaffold list.
+    List the MegaMAG's genomes, one per line, as the unit of compare work.
 
-    Balanced by scaffold count, not genome count, because compare's work
-    scales with scaffolds and MAG scaffold counts vary by orders of magnitude.
-    A genome is never split: splitting one would change which scaffolds are
-    compared together.
-
-    It writes SCAFFOLD LISTS, for `inStrain compare -sc`, not subset stb
-    files. inStrain checks every genome in every input profile against the
-    stb given with -s and raises if one is missing, so a subset stb fails in
-    argument parsing before any work. The stb stays whole; the batch is the
-    scaffold list.
+    A checkpoint because the genome list does not exist until the MegaMAG is
+    built, so the number of compare jobs is not knowable when the workflow is
+    parsed.
     """
     input:
         stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
                            'megamag.stb')
     output:
-        scaffolds = expand(
-            os.path.join(strain_outdir, '{{strain_set}}', 'compare_batches',
-                         'batch_{batch}.scaffolds'),
-            batch=COMPARE_BATCHES),
-        manifest = os.path.join(strain_outdir, '{strain_set}',
-                                'compare_batches', 'manifest.tsv')
-    params:
-        out_dir = lambda wildcards: set_path(wildcards, 'compare_batches'),
-        batches = compare_batches,
-        script = os.path.join(workflow.basedir,
-                              'resources/scripts/partition_stb.py')
-    log:
-        'output/logs/strain/partition_compare_stb/{strain_set}.log'
-    shell:
-        'python3 {params.script} --stb {input.stb} '
-        '--batches {params.batches} --out-dir {params.out_dir} '
-        '--manifest {output.manifest} > {log} 2>&1'
+        listing = os.path.join(strain_outdir, '{strain_set}',
+                               'compare_genomes.txt')
+    run:
+        seen = []
+        have = set()
+        with open(input.stb) as fh:
+            for n, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                parts = line.rstrip('\n').split('\t')
+                if len(parts) < 2 or not parts[1].strip():
+                    raise WorkflowError(
+                        '%s line %d is not "scaffold<TAB>genome": %r'
+                        % (input.stb, n, line.rstrip('\n')))
+                genome = parts[1].strip()
+                if genome not in have:
+                    have.add(genome)
+                    seen.append(genome)
+        if not seen:
+            raise WorkflowError('%s names no genomes' % input.stb)
+        with open(output.listing, 'w') as fh:
+            for genome in seen:
+                fh.write('%s\n' % genome)
 
 
-rule instrain_compare_batch:
+rule instrain_compare_genome:
     """
-    Pairwise popANI for one batch of genomes.
+    Pairwise popANI for ONE genome, which is how inStrain supports splitting.
 
-    WHY COMPARE IS BATCHED. popANI is computed per genome independently, so
-    comparing a subset of genomes yields exactly the comparisons that subset
-    would get from a whole-reference run: batching changes the scheduling, not
-    the arithmetic.
+    inStrain's own manual says to split a large comparison as one job per
+    genome with --genome, together with -s <stb> --database_mode, and that it
+    "parallelizes nicely with snakemake". That is the mechanism used here.
+
+    DO NOT use -sc with a scaffold subset. It does not restrict the
+    comparison: on 2026-12-16, 96 jobs each given a 5,868-scaffold list had
+    compared 6,878 scaffolds apiece, every one of them OUTSIDE its own list,
+    with two batches overlapping on 6,128. All 96 were redundantly comparing
+    the whole reference. --database_mode is itself a scaffold-selection
+    mechanism ("automatically determine which genomes are present in each
+    Profile and only compare scaffolds from those genomes") and takes
+    precedence.
+
+    popANI is computed per genome independently, so comparing one genome
+    yields exactly the comparisons it would get from a whole-reference run:
+    splitting changes the scheduling, not the arithmetic.
 
     One job over a whole MegaMAG does not scale. Measured on the WF18 vervet
     set (2,291 species, 563,264 scaffolds, 191 samples) on 2026-12-15, a single
@@ -791,19 +805,14 @@ rule instrain_compare_batch:
     count of ONE process buys almost nothing; separate processes each get their
     own I/O stream, which is the resource that is saturated.
 
-    48 batches is the default because it is a large speedup while keeping each
-    batch's output small enough to merge cheaply, and because the per-batch
-    core count can stay low precisely since cores were never the limit. Raise
-    strain.instrain.compare_batches for more parallelism.
+    Cores per job stay low because cores were never the limit. Parallelism
+    comes from the number of genomes, which on the WF18 vervet set is 2,291.
 
-    It is given the WHOLE stb with -s and its own scaffold list with -sc.
-    A subset stb does NOT work: inStrain checks every genome in every input
-    profile against the stb and raises "<genome> is in input <profile> but not
-    the provided stb file!", which killed all 96 batches on 2026-12-15 in
-    argument parsing, before any work.
-
-    An empty batch (more batches than genomes) writes its marker and does no
-    work, so the job list can be fixed before the reference exists.
+    It is given the WHOLE stb with -s. A subset stb does NOT work: inStrain
+    checks every genome in every input profile against the stb and raises
+    "<genome> is in input <profile> but not the provided stb file!", which
+    killed all 96 batches of an earlier attempt in argument parsing, before
+    any work. The stb describes the whole reference; --genome selects.
     """
     input:
         usable = os.path.join(strain_outdir, '{strain_set}',
@@ -811,44 +820,37 @@ rule instrain_compare_batch:
         # The WHOLE stb: inStrain validates every genome in every profile
         # against it. The batch is expressed by the scaffold list instead.
         stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
-                           'megamag.stb'),
-        scaffolds = os.path.join(strain_outdir, '{strain_set}',
-                                 'compare_batches',
-                                 'batch_{batch}.scaffolds')
+                           'megamag.stb')
     output:
         done = touch(os.path.join(strain_outdir, '{strain_set}',
-                                  'compare_batches', '{batch}.done'))
+                                  'compare_genomes', '{genome}.done'))
     params:
-        outdir = lambda wildcards: set_path(wildcards, 'compare_batches',
-                                            wildcards.batch, 'compare'),
+        outdir = lambda wildcards: set_path(wildcards, 'compare_genomes',
+                                            wildcards.genome, 'compare'),
         extra = instrain_config.get('compare_extra', '')
     threads:
-        config.get('threads', {}).get('instrain_compare_batch', 8)
+        config.get('threads', {}).get('instrain_compare_genome', 8)
     retries:
-        config.get('retries', {}).get('instrain_compare_batch', 2)
+        config.get('retries', {}).get('instrain_compare_genome', 2)
     resources:
-        mem_mb = strain_mem_escalate('instrain_compare_batch',
+        mem_mb = strain_mem_escalate('instrain_compare_genome',
                                      base_default=64000),
-        runtime = strain_runtime_escalate('instrain_compare_batch',
-                                          base_default=1440)
+        runtime = strain_runtime_escalate('instrain_compare_genome',
+                                          base_default=720)
     conda:
         '../env/instrain.yaml'
     log:
-        'output/logs/strain/instrain_compare_batch/{strain_set}.{batch}.log'
+        'output/logs/strain/instrain_compare_genome/{strain_set}.{genome}.log'
     benchmark:
-        'output/benchmarks/strain/instrain_compare_batch/{strain_set}.{batch}.txt'
+        'output/benchmarks/strain/instrain_compare_genome/{strain_set}.{genome}.txt'
     shell:
-        'if [ ! -s {input.scaffolds} ]; then '
-        '  echo "batch {wildcards.batch}: no scaffolds, nothing to compare" '
-        '    > {log}; '
-        'else '
-        '  rm -rf {params.outdir} && '
-        '  inStrain compare -i $(tr "\\n" " " < {input.usable}) '
-        '    -o {params.outdir} -s {input.stb} -sc {input.scaffolds} '
-        '    -p {threads} '
-        '    --database_mode --skip_plot_generation {params.extra} '
-        '    > {log} 2>&1; '
-        'fi'
+        # -i takes a file listing one profile per line, which is the
+        # documented form and avoids a command line of 191 paths.
+        'rm -rf {params.outdir} && '
+        'inStrain compare -i {input.usable} -o {params.outdir} '
+        '  -s {input.stb} --genome {wildcards.genome} -p {threads} '
+        '  --database_mode --skip_plot_generation {params.extra} '
+        '  > {log} 2>&1'
 
 
 rule instrain_compare:
@@ -862,11 +864,12 @@ rule instrain_compare:
     than silently absent.
     """
     input:
-        dones = expand(os.path.join(strain_outdir, '{{strain_set}}',
-                                    'compare_batches', '{batch}.done'),
-                       batch=COMPARE_BATCHES),
-        manifest = os.path.join(strain_outdir, '{strain_set}',
-                                'compare_batches', 'manifest.tsv'),
+        dones = lambda wildcards: expand(
+            os.path.join(strain_outdir, wildcards.strain_set,
+                         'compare_genomes', '{genome}.done'),
+            genome=compare_genomes(wildcards)),
+        listing = os.path.join(strain_outdir, '{strain_set}',
+                               'compare_genomes.txt'),
         inputs_txt = os.path.join(strain_outdir, '{strain_set}',
                                   'compare_inputs.txt')
     output:
@@ -875,9 +878,9 @@ rule instrain_compare:
         report = os.path.join(strain_outdir, '{strain_set}',
                               'compare_merge.txt')
     params:
-        batch_dir = lambda wildcards: set_path(wildcards, 'compare_batches'),
+        batch_dir = lambda wildcards: set_path(wildcards, 'compare_genomes'),
         outdir = lambda wildcards: set_path(wildcards, 'compare', 'output'),
-        batches = COMPARE_BATCHES
+        batches = lambda wildcards: compare_genomes(wildcards)
     log:
         'output/logs/strain/instrain_compare_merge/{strain_set}.log'
     run:
