@@ -1,11 +1,24 @@
 #!/usr/bin/env python3
-"""Split a scaffold-to-bin file into batches balanced by scaffold count.
+"""Split a reference's scaffolds into batches balanced by scaffold count.
 
 Why
 ---
 `inStrain compare` computes popANI per genome independently, so comparing a
 subset of genomes gives exactly the comparisons that subset would get from a
 whole-reference run: partitioning changes the scheduling, not the arithmetic.
+
+HOW THE SUBSET IS GIVEN TO inStrain, and how it is NOT
+------------------------------------------------------
+This writes a SCAFFOLD LIST per batch, for `inStrain compare -sc`, and the
+caller passes the WHOLE stb with `-s`.
+
+It must not pass a subset stb. inStrain's find_relevant_scaffolds checks every
+genome found in every input profile against the stb and raises
+"<genome> is in input <profile> but not the provided stb file!" the moment one
+is missing. A subset stb therefore fails in argument parsing, before any work:
+on 2026-12-15 all 96 batches died that way in about 10 minutes, every log
+identical. The stb has to describe the whole reference; the batch is expressed
+as the scaffold list instead.
 
 One compare job over a whole MegaMAG does not scale. Measured on the WF18
 vervet set on 2026-12-15, a single 32-core job reached 32,626 of 563,264
@@ -35,6 +48,8 @@ expected to be skipped by the caller.
 Usage:
     python3 partition_stb.py --stb megamag.stb --batches 48 \\
         --out-dir compare_batches --manifest compare_batches/manifest.tsv
+
+Writes <out-dir>/<prefix>_<i>.scaffolds, one scaffold name per line.
 """
 
 import argparse
@@ -119,14 +134,15 @@ def main():
     empty = 0
     rows = []
     for i, group in enumerate(assigned):
-        path = os.path.join(args.out_dir, '%s_%d.stb' % (args.prefix, i))
+        path = os.path.join(args.out_dir, '%s_%d.scaffolds' % (args.prefix, i))
         n_scaffolds = sum(len(genomes[g]) for g in group)
-        # Genomes in stb order inside a batch, so the file is readable and
-        # diffable rather than ordered by the packing heuristic.
+        # One scaffold name per line, which is what `inStrain compare -sc`
+        # reads. Genomes in stb order inside a batch, so the file is readable
+        # and diffable rather than ordered by the packing heuristic.
         with open(path, 'w') as fh:
             for genome in sorted(group, key=lambda g: order.index(g)):
                 for scaffold in genomes[genome]:
-                    fh.write('%s\t%s\n' % (scaffold, genome))
+                    fh.write('%s\n' % scaffold)
         rows.append((i, len(group), n_scaffolds))
         written += n_scaffolds
         if not group:

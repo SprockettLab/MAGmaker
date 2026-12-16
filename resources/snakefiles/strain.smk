@@ -737,20 +737,27 @@ rule select_compare_profiles:
 
 rule partition_compare_stb:
     """
-    Split the MegaMAG's scaffold-to-bin file into per-batch files.
+    Split the MegaMAG's scaffolds into a per-batch scaffold list.
 
     Balanced by scaffold count, not genome count, because compare's work
     scales with scaffolds and MAG scaffold counts vary by orders of magnitude.
     A genome is never split: splitting one would change which scaffolds are
     compared together.
+
+    It writes SCAFFOLD LISTS, for `inStrain compare -sc`, not subset stb
+    files. inStrain checks every genome in every input profile against the
+    stb given with -s and raises if one is missing, so a subset stb fails in
+    argument parsing before any work. The stb stays whole; the batch is the
+    scaffold list.
     """
     input:
         stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
                            'megamag.stb')
     output:
-        stbs = expand(os.path.join(strain_outdir, '{{strain_set}}',
-                                   'compare_batches', 'batch_{batch}.stb'),
-                      batch=COMPARE_BATCHES),
+        scaffolds = expand(
+            os.path.join(strain_outdir, '{{strain_set}}', 'compare_batches',
+                         'batch_{batch}.scaffolds'),
+            batch=COMPARE_BATCHES),
         manifest = os.path.join(strain_outdir, '{strain_set}',
                                 'compare_batches', 'manifest.tsv')
     params:
@@ -789,14 +796,25 @@ rule instrain_compare_batch:
     core count can stay low precisely since cores were never the limit. Raise
     strain.instrain.compare_batches for more parallelism.
 
+    It is given the WHOLE stb with -s and its own scaffold list with -sc.
+    A subset stb does NOT work: inStrain checks every genome in every input
+    profile against the stb and raises "<genome> is in input <profile> but not
+    the provided stb file!", which killed all 96 batches on 2026-12-15 in
+    argument parsing, before any work.
+
     An empty batch (more batches than genomes) writes its marker and does no
     work, so the job list can be fixed before the reference exists.
     """
     input:
         usable = os.path.join(strain_outdir, '{strain_set}',
                               'compare_profiles.txt'),
-        stb = os.path.join(strain_outdir, '{strain_set}', 'compare_batches',
-                           'batch_{batch}.stb')
+        # The WHOLE stb: inStrain validates every genome in every profile
+        # against it. The batch is expressed by the scaffold list instead.
+        stb = os.path.join(strain_outdir, '{strain_set}', 'megamag',
+                           'megamag.stb'),
+        scaffolds = os.path.join(strain_outdir, '{strain_set}',
+                                 'compare_batches',
+                                 'batch_{batch}.scaffolds')
     output:
         done = touch(os.path.join(strain_outdir, '{strain_set}',
                                   'compare_batches', '{batch}.done'))
@@ -820,13 +838,14 @@ rule instrain_compare_batch:
     benchmark:
         'output/benchmarks/strain/instrain_compare_batch/{strain_set}.{batch}.txt'
     shell:
-        'if [ ! -s {input.stb} ]; then '
-        '  echo "batch {wildcards.batch}: no genomes, nothing to compare" '
+        'if [ ! -s {input.scaffolds} ]; then '
+        '  echo "batch {wildcards.batch}: no scaffolds, nothing to compare" '
         '    > {log}; '
         'else '
         '  rm -rf {params.outdir} && '
         '  inStrain compare -i $(tr "\\n" " " < {input.usable}) '
-        '    -o {params.outdir} -s {input.stb} -p {threads} '
+        '    -o {params.outdir} -s {input.stb} -sc {input.scaffolds} '
+        '    -p {threads} '
         '    --database_mode --skip_plot_generation {params.extra} '
         '    > {log} 2>&1; '
         'fi'

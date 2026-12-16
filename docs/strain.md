@@ -294,10 +294,15 @@ The scaffold phase alone extrapolated to about 14 days, against a 72-hour limit,
 It is bound on reading the profiles, not on CPU, so raising one process's core count buys almost nothing; separate processes each get their own I/O stream, which is the resource that is saturated.
 
 `strain.instrain.compare_batches` sets how many jobs the genomes are split across, default 48.
-`partition_compare_stb` splits `megamag.stb` by scaffold count rather than genome count, because compare's work scales with scaffolds and MAG scaffold counts vary by orders of magnitude; a batched job is only as fast as its slowest batch.
+`partition_compare_stb` splits the reference's scaffolds by scaffold count rather than genome count, because compare's work scales with scaffolds and MAG scaffold counts vary by orders of magnitude; a batched job is only as fast as its slowest batch.
 A genome is never split across batches.
 `compare_batches/manifest.tsv` records the genomes and scaffolds per batch and how far the largest batch sits from the mean.
-A batch with no genomes, which happens when there are more batches than genomes, writes its marker and does no work.
+A batch with no scaffolds, which happens when there are more batches than genomes, writes its marker and does no work.
+
+**Each batch is given the WHOLE stb with `-s` and its own scaffold list with `-sc`.**
+A subset stb does not work: inStrain's `find_relevant_scaffolds` checks every genome found in every input profile against the stb and raises `<genome> is in input <profile> but not the provided stb file!` the moment one is missing.
+That killed all 96 batches of the first attempt on 2026-12-15, in argument parsing, before any work: every batch log was identical and 2,152 bytes.
+So the stb describes the whole reference and the batch is expressed as the scaffold list.
 
 `select_compare_profiles` chooses the usable profiles **once**, so every batch compares the same samples.
 **inStrain compare fails outright the moment one input profile lacks genome-level information**, and a sample with essentially no coverage against the MegaMAG never produces that file.
@@ -319,7 +324,7 @@ output/strain/<Set>/megamag/megamag.stb
 output/strain/<Set>/megamag/megamag_report.txt
 output/strain/<Set>/mapping/<Sample>.sorted.bam{,.bai}
 output/strain/<Set>/profiles/<Sample>/
-output/strain/<Set>/compare_batches/batch_<N>.stb
+output/strain/<Set>/compare_batches/batch_<N>.scaffolds
 output/strain/<Set>/compare_batches/manifest.tsv
 output/strain/<Set>/compare_batches/<N>/compare/
 output/strain/<Set>/compare/output/
