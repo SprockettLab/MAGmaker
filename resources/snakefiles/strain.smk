@@ -813,6 +813,15 @@ rule instrain_compare_genome:
     "<genome> is in input <profile> but not the provided stb file!", which
     killed all 96 batches of an earlier attempt in argument parsing, before
     any work. The stb describes the whole reference; --genome selects.
+
+    A genome present in fewer than two profiles has nothing to compare, and
+    inStrain stops with "No scaffolds are shared among the IS objects".
+    Measured 2026-12-16 on WF18_Vervet_All (2,291 genomes, 191 profiles):
+    1,013 genomes were present in 2 or more profiles at --breadth 0.5 and
+    1,818 at 0.1. That stop is accepted as done by tolerant_compare.py, with a
+    marker in the log and no output tables, so the merge can run and
+    compare_merge.txt lists these genomes as having no output. Any other
+    failure still fails the job.
     """
     input:
         usable = os.path.join(strain_outdir, '{strain_set}',
@@ -827,7 +836,9 @@ rule instrain_compare_genome:
     params:
         outdir = lambda wildcards: set_path(wildcards, 'compare_genomes',
                                             wildcards.genome, 'compare'),
-        extra = instrain_config.get('compare_extra', '')
+        extra = instrain_config.get('compare_extra', ''),
+        helper = os.path.join(workflow.basedir, 'resources', 'scripts',
+                              'tolerant_compare.py')
     threads:
         config.get('threads', {}).get('instrain_compare_genome', 8)
     retries:
@@ -846,11 +857,15 @@ rule instrain_compare_genome:
     shell:
         # -i takes a file listing one profile per line, which is the
         # documented form and avoids a command line of 191 paths.
+        # tolerant_compare.py writes {log} itself and accepts exactly one
+        # failure as done: inStrain's "No scaffolds are shared among the IS
+        # objects", meaning the genome is present in fewer than two profiles
+        # at --breadth. Every other failure keeps its exit status.
         'rm -rf {params.outdir} && '
+        'python3 {params.helper} --log {log} -- '
         'inStrain compare -i {input.usable} -o {params.outdir} '
         '  -s {input.stb} --genome {wildcards.genome} -p {threads} '
-        '  --database_mode --skip_plot_generation {params.extra} '
-        '  > {log} 2>&1'
+        '  --database_mode --skip_plot_generation {params.extra}'
 
 
 rule instrain_compare:
