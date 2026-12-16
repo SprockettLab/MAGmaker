@@ -678,11 +678,12 @@ threads:
   strain_bowtie2: 16
   instrain_profile: 16
   instrain_compare: 32
-  # Compare is batched across genomes, so cores per batch are low on purpose:
-  # a single 32-core compare on the WF18 vervet set averaged 5.5 of its 32
-  # cores (17% efficiency) because it is bound on reading profiles, not on
-  # CPU. Parallelism comes from running many batches, not from widening one.
-  instrain_compare_batch: 8
+  # Compare runs one job per genome (inStrain --genome), the split inStrain's
+  # manual recommends. Cores per job are low on purpose: a single 32-core
+  # compare on the WF18 vervet set averaged 5.5 of its 32 cores (17%
+  # efficiency) because it is bound on reading profiles, not on CPU.
+  # Parallelism comes from the number of genomes, not from widening one job.
+  instrain_compare_genome: 8
   # 3  profiling
   metaphlan: 8
   kraken2: 4
@@ -803,10 +804,11 @@ mem_mb:
   instrain_profile: 256000
   instrain_profile_max: 512000
   # One whole-reference compare peaked at 157.6 GB on 2,291 species across 191
-  # samples. A batch holds about 1/48 of the genomes, so 64 GB is generous;
-  # it escalates to 256 GB over retries.
-  instrain_compare_batch: 64000
-  instrain_compare_batch_max: 256000
+  # samples. A --genome job touches one genome, so 64 GB is generous; it
+  # escalates to 256 GB over retries. With --database_mode only genomes
+  # actually detected in a sample are loaded.
+  instrain_compare_genome: 64000
+  instrain_compare_genome_max: 256000
   multiqc: 32000
   checkm2: 32000
   # GTDB-Tk's memory is dominated by pplacer during classify_wf, which loads
