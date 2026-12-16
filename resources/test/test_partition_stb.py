@@ -39,19 +39,27 @@ def write_stb(path, spec):
 
 
 def read_batches(out_dir, batches, prefix='batch'):
-    """out: list of (genomes set, scaffold list) per batch"""
+    """out: list of (genomes set, scaffold list) per batch
+
+    The batch files are plain scaffold lists, one name per line, which is what
+    `inStrain compare -sc` reads. The fixture names scaffolds
+    '<genome>_scaffold_<n>', so the genome is recovered from the name."""
     result = []
     for i in range(batches):
-        path = os.path.join(out_dir, '%s_%d.stb' % (prefix, i))
+        path = os.path.join(out_dir, '%s_%d.scaffolds' % (prefix, i))
         genomes, scaffolds = set(), []
         if os.path.exists(path):
             with open(path) as fh:
                 for line in fh:
-                    if not line.strip():
+                    name = line.rstrip('\n').strip()
+                    if not name:
                         continue
-                    s, g = line.rstrip('\n').split('\t')
-                    genomes.add(g)
-                    scaffolds.append(s)
+                    if '\t' in name:
+                        raise AssertionError(
+                            'batch file has a tab, so it is an stb and not a '
+                            'scaffold list: %r' % name)
+                    scaffolds.append(name)
+                    genomes.add(name.rsplit('_scaffold_', 1)[0])
         result.append((genomes, scaffolds))
     return result
 
@@ -131,7 +139,7 @@ def main():
         b3 = read_batches(out3, 20)
         check('exactly N files are written', 20,
               len([1 for i in range(20)
-                   if os.path.exists(os.path.join(out3, 'batch_%d.stb' % i))]))
+                   if os.path.exists(os.path.join(out3, 'batch_%d.scaffolds' % i))]))
         check('the empty ones are empty', 6,
               sum(1 for g, _ in b3 if not g))
         check('and all scaffolds are still placed', total,

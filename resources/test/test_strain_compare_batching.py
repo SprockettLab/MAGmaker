@@ -96,18 +96,36 @@ def main():
           '17% efficiency' in config_text or '17% CPU efficiency' in text)
 
     print()
+    print('== the subset is a SCAFFOLD LIST, never a subset stb')
+    # inStrain's find_relevant_scaffolds checks every genome in every input
+    # profile against the stb and raises if one is missing, so a subset stb
+    # fails in argument parsing. All 96 batches died that way on 2026-12-15.
+    check('the batch gets the WHOLE megamag.stb', True,
+          "'megamag', \n" in batch or "'megamag',\n" in batch
+          or "'megamag'," in batch)
+    check('and its own scaffold list', True,
+          'batch_{batch}.scaffolds' in batch)
+    check('the command passes -sc', True, '-sc {input.scaffolds}' in batch)
+    check('and -s with the whole stb', True, '-s {input.stb}' in batch)
+    check('no batch stb is referenced anywhere', 0,
+          text.count('batch_{batch}.stb'))
+    check('the failure that forced this is recorded', True,
+          'but not\n    the provided stb file!' in batch
+          or 'not the provided stb file' in batch)
+
+    print()
     print('== an empty batch does no work instead of failing')
-    check('the shell tests the stb for content', True,
-          '[ ! -s {input.stb} ]' in batch)
+    check('the shell tests the scaffold list for content', True,
+          '[ ! -s {input.scaffolds} ]' in batch)
     check('and says so in its log', True,
-          'no genomes, nothing to compare' in batch)
+          'no scaffolds, nothing to compare' in batch)
 
     print()
     print('== partitioning keeps genomes whole and balances on scaffolds')
     part = rule_body(text, 'partition_compare_stb')
     check('it calls partition_stb.py', True, 'partition_stb.py' in part)
-    check('it writes one stb per batch', True,
-          'batch_{batch}.stb' in part)
+    check('it writes one scaffold list per batch', True,
+          'batch_{batch}.scaffolds' in part)
     check('and a manifest', True, 'manifest.tsv' in part)
     check('the partition script exists', True,
           os.path.exists(os.path.join(ROOT, 'resources', 'scripts',
